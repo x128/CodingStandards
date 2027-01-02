@@ -437,7 +437,17 @@ if __name__ == '__main__':
 if test -n "$EXPECT_INPUT" && test "$1" != "${1%/change}"; then test -f "$1/input" || exit 1; fi
 echo same
 """)
-        script(repo / "templates/review/lib/standards-issue.sh", 'test ! -f "$LOG.reject" || exit 1; cat "$3" >"$LOG.closed"; echo closed >>"$LOG"')
+        script(repo / "templates/review/lib/standards-issue.sh", r"""
+set -eu
+test ! -f "$LOG.reject" || exit 1
+if [ -n "${FIXTURE_TRACKER:-}" ]; then
+  test "$1" = --close && test "$STACK_ISSUES" = fixture/issues || exit 1
+  gh issue close "$2" --repo "$STACK_ISSUES" --body-file "$3"
+fi
+cat "$3" >"$LOG.closed"
+echo closed >>"$LOG"
+if [ "$2" = "${STOP_AFTER_CLOSE:-}" ]; then exit 1; fi
+""")
         script(home / "gh", r"""
 case "$*" in
   "repo view --json url"*) echo "$URL";;
@@ -573,6 +583,10 @@ import os, runpy, sys
 from pathlib import Path
 real = runpy.run_path(REAL_CHECK_PATH)
 if __name__ == "__main__":
+    if os.getenv("EXPECT_COMMITTED_BASE"):
+        assert Path.cwd().resolve() != Path(os.environ["EXPECT_COMMITTED_BASE"]).resolve()
+        assert not Path("local-copy").exists()
+        assert not Path("templates/review/lib/__pycache__/sample.pyc").exists()
     def record(label, names):
         with open(os.environ["LOG"], "a") as out:
             for name in names:
@@ -643,6 +657,9 @@ else:
         # Keep the fixed file hashes of the scripts copied unchanged.
         inventory = json.loads(Path(__file__).with_name("project-inputs.json").read_text())
         fixed = inventory["fixed_paths"]
+        probe = tools / "test_hidden_target.py"
+        if probe.exists():
+            fixed["tools/test_hidden_target.py"] = hashlib.sha256(probe.read_bytes()).hexdigest()
         # The local key and issue stand-ins only examine the supplied
         # input and log. Bind this audit to those two exact replacements.
         for key in ("tools/scripts-key.sh", "templates/review/lib/standards-issue.sh"):
@@ -791,6 +808,32 @@ esac
     def test_long_chain_creates_stack_before_merge(self):
         self.land_chain(linked=False)
 
+    def stale_parent_chain(self, *, moved=None, unrelated=False, review=""):
+        heads = self.integration_heads(4)
+        self.env["OLD_PARENT"] = self.git("rev-parse", "HEAD") if unrelated else heads[0]
+        for i, head in enumerate(heads[1:]):
+            self.git("branch", f"branch{i}", heads[0] if moved == i else head)
+        blocked = moved is not None or unrelated or bool(review)
+        self.land_chain(True, heads[1:], rejected=blocked, review=review,
+                        error=("PR 2: changes requested" if review else
+                               "Stack order or parent changed" if blocked else None))
+
+    def test_live_stack_survives_old_parent_metadata(self):
+        self.stale_parent_chain()
+        self.assert_jobs(1)
+
+    def test_old_parent_cannot_hide_moved_parent(self):
+        self.stale_parent_chain(moved=0)
+
+    def test_old_parent_cannot_hide_moved_child(self):
+        self.stale_parent_chain(moved=1)
+
+    def test_old_parent_cannot_use_common_base(self):
+        self.stale_parent_chain(unrelated=True)
+
+    def test_old_parent_still_checks_review(self):
+        self.stale_parent_chain(review="CHANGES_REQUESTED")
+
     def test_middle_review_stops_before_shared_checks(self):
         self.land_chain(True, self.integration_heads(3), rejected=True,
                         review="CHANGES_REQUESTED", error="PR 2: changes requested")
@@ -897,13 +940,17 @@ esac
         (tip / "tools/whole-way.py").write_text("import send")
         self.assertFalse(same(self.repo, tip, key))
 
+    def issue_with_error_handler(self, lib):
+        issue = lib / "standards-issue.sh"
+        issue.write_text(f'#!/bin/bash\nLIB_DIR="{lib}"\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
+                         + issue.read_text())
+        return issue
+
     def command_chain(self, settings=(), *, count=9):
         import integration_gate
         self.integration_heads(2)
         lib = self.repo / "templates/review/lib"
-        issue = lib / "standards-issue.sh"
-        issue.write_text(f'#!/bin/bash\nLIB_DIR="{lib}"\n. "$LIB_DIR/common.sh"\nnames_next_step\n'
-                         + issue.read_text())
+        issue = self.issue_with_error_handler(lib)
         paths = []
         for number in range(count):
             if number % 2:
@@ -960,6 +1007,30 @@ esac
             self.assertEqual(stack.integration_ranges(base, heads, [self.result]*len(heads)),
                              [range(i, i+1) for i in range(len(heads))])
 
+    def test_hidden_working_manifest_cannot_select_command_checks(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.command_chain()
+        base = self.git("rev-parse", "HEAD")
+        manifest = "tools/project-inputs.json"
+        original = (self.repo / manifest).read_bytes()
+        self.git("update-index", "--assume-unchanged", manifest)
+        (self.repo / manifest).write_text("{}")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        selected = []
+        original_checks = stack.command_checks
+        def inspect(*args, **kwargs):
+            trusted = kwargs["trusted"]
+            self.assertNotEqual(trusted, self.repo)
+            self.assertEqual((trusted / manifest).read_bytes(), original)
+            selected.append(args[1])
+            return original_checks(*args, **kwargs)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), patch.object(
+                stack, "command_checks", inspect):
+            self.assertEqual(stack.integration_ranges(base, heads, [self.result]*len(heads)),
+                             [range(len(heads))])
+        self.assertTrue(selected)
+
     def test_nine_commands_share_a_gate_through_merge_command(self):
         heads = self.command_chain()
         self.land_chain(True, heads)
@@ -970,7 +1041,7 @@ esac
         local = [row[6:] for row in self.log.read_text().splitlines() if row.startswith("local ")]
         self.assertEqual(local, [])
 
-    def assert_jobs(self, count, *, compare_shell=False):
+    def assert_jobs(self, count, *, compare_shell=False, compare_all=False, compare_nontext=False):
         import runpy
         lines = self.log.read_text().splitlines()
         checks = runpy.run_path(self.env["REAL_CHECK"])
@@ -978,7 +1049,8 @@ esac
                               ["files", *checks["WAYS"]] * count)
         inventory = runpy.run_path(str(Path(__file__).with_name("faults.py")))["FAULTS"]
         extra = [key for key, fault in inventory.items()
-                 if compare_shell and fault[0] in checks["SHELL_PROBES"]]
+                 if compare_all or (compare_shell and fault[0] in checks["SHELL_PROBES"])
+                 or (compare_nontext and fault[0] not in checks["TEXT_PROBES"])]
         self.assertCountEqual([row[9:] for row in lines if row.startswith("mutation ")],
                               list(inventory) * count + extra)
 
@@ -1798,6 +1870,614 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
+    def scoped_workflows(self, *, second=None, target="publish.sh", third=None, helper=False, companion=False,
+                         indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+        import hashlib
+        import integration_gate as gate
+        self.integration_heads(2)
+        tools = self.repo / "tools"
+        script = "templates/review/lib/batch.sh"
+        driver = tools / "whole-way.py"
+        with driver.open("a") as out:
+            out.write("""
+if __name__ != "__main__":
+    def try_way(root, folder, name):
+        if name != "stops: joint failures":
+            return real["try_way"](root, folder, name)
+        with open(os.environ["LOG"], "a") as stream:
+            print("intermediate", name, file=stream)
+        return ["broken routing"] if "broken routing" in (Path(root)/"templates/review/lib/batch.sh").read_text() else []
+""")
+            if companion == "linked":
+                out.write('def project_reader(): return Path(__file__).with_name("test_item0.py").read_text()\n')
+            if indirect:
+                out.write("""
+if __name__ != "__main__":
+    class World:
+        def route(self):
+            self.step("batch.sh")
+    def helper(world):
+        world.route()
+    def second_caller(world):
+        helper(world)
+    WAYS = dict(WAYS, extra=second_caller)
+    previous_trial = try_way
+    def try_way(root, folder, name):
+        if name == "extra":
+            return ["indirect routing failure"]
+        return previous_trial(root, folder, name)
+""")
+        manifest = tools / "project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        spec["fixed_paths"]["tools/whole-way.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
+
+        issue = self.issue_with_error_handler(self.repo / "templates/review/lib")
+        spec["shell_readers"][issue.relative_to(self.repo).as_posix()] = (
+            hashlib.sha256(issue.read_bytes()).hexdigest())
+
+        pins = spec["shell_readers"]
+        if helper:
+            with (self.repo / script).open("a") as out:
+                out.write('python3 -B "$LIB_DIR/route_helper.py"\n')
+            pins[script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+            script = "templates/review/lib/route_helper.py"
+            (self.repo / script).write_text("answer = 1\n")
+            pins = spec["fixed_paths"]
+
+        def refresh():
+            pins[script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+            commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
+            signature = gate.scenario_signature(self.repo, commands, reviewed=spec["fixed_paths"])
+            spec.update(readers=signature, independent_data=signature)
+
+        refresh()
+        spec["workflow_scenarios"] = {
+            script: dict(callers=gate.scenario_signature(self.repo, {script}), ways=["stops: joint failures"])}
+        import stack
+        spec["launch_reviews"] = {script: stack.launch_inventory(
+            self.repo, script, spec["workflow_scenarios"][script]["ways"], vars(gate))}
+        if dispatch:
+            path, body = dispatch
+            with (self.repo / path).open("a") as out:
+                out.write(body)
+            for section in ("fixed_paths", "shell_readers"):
+                if path in spec[section]:
+                    spec[section][path] = hashlib.sha256((self.repo / path).read_bytes()).hexdigest()
+            refresh()
+            spec["workflow_scenarios"][script]["callers"] = gate.scenario_signature(self.repo, {script})
+        if prior or caller:
+            manifest.write_text(json.dumps(spec))
+            self.commit("first reviewed inventory")
+            key = "templates/review/lib/publish.sh" if caller else script
+            with (self.repo / key).open("a") as out:
+                out.write("# previous stack landed\n")
+            spec["shell_readers"][key] = hashlib.sha256((self.repo / key).read_bytes()).hexdigest()
+            refresh()
+        manifest.write_text(json.dumps(spec))
+        self.commit("audit the scenario that exercises routing")
+        self.git("checkout", "-qb", "routing")
+        with (self.repo / script).open("a") as out:
+            out.write("# broken routing\n" if broken else "# routing revision\n")
+        if companion:
+            test = tools / ("test_new.py" if companion == "new" else "test_item0.py")
+            with test.open("a") as out:
+                out.write("import unittest\nclass Companion(unittest.TestCase):\n"
+                          f"    def test_command(self): self.assertTrue({companion != 'broken'})\n")
+        if not stale:
+            refresh()
+        if change_scope:
+            spec["workflow_scenarios"][script]["ways"] = ["the base moves"]
+        manifest.write_text(json.dumps(spec))
+        self.commit("change routing")
+        heads = [self.git("rev-parse", "HEAD")]
+        def change(name):
+            with (self.repo / name).open("a") as out:
+                out.write("# command revision\n")
+            for group in ("shell_readers", "fixed_paths"):
+                if name in spec[group]:
+                    spec[group][name] = hashlib.sha256((self.repo / name).read_bytes()).hexdigest()
+
+        name = script if repeat else "templates/review/lib/" + target
+        change(name)
+        if second:
+            refresh()
+            if second == "policy":
+                spec["workflow_scenarios"][script]["ways"] = ["the base moves"]
+            if second == "stale":
+                spec["shell_readers"][name] = "0"*64
+            manifest.write_text(json.dumps(spec))
+        if companion == "broken":
+            test.write_text(test.read_text().replace("self.assertTrue(False)", "self.assertTrue(True)"))
+        self.commit("next change")
+        heads.append(self.git("rev-parse", "HEAD"))
+        if third:
+            change("templates/review/lib/" + third)
+            refresh()
+            manifest.write_text(json.dumps(spec))
+            self.commit("third command")
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def workflow_with_local_steps(self, names):
+        first = self.scoped_workflows()[0]
+        self.git("checkout", "-qb", "local-steps", first)
+        heads = [first]
+        for name in names:
+            with (self.repo / name).open("a") as out:
+                out.write("\n# Clarification.\n")
+            self.commit(name)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        return heads
+
+    def test_scope_stops_before_a_second_reader_or_installed_text(self):
+        import stack
+        for path, effect in (("second.md", "shared"), ("templates/review/lib/guide.md", "other"),
+                             ("tools/foo.md", "integration data"), ("first.md", "other")):
+            changes = [({"workflow"}, set(), set(), {"project"}),
+                       ({"first.md"}, set(), {"first.md"}, {"shared", "unaudited reader"}),
+                       ({path}, set(), {path}, {effect, "unaudited reader"})]
+            plan = stack.workflow_batches([range(i, i+1) for i in range(3)], changes,
+                                          {0: {"scenario"}}, [False]*4)
+            self.assertEqual(plan, [range(2), range(2, 3)], path)
+
+    def test_scoped_command_with_two_unit_steps(self):
+        heads = self.workflow_with_local_steps(["tools/test_item0.py", "tools/test_item1.py"])
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 2)
+        # As for one combined change, unchanged text inputs need one probe.
+        self.assert_jobs(1, compare_nontext=True)
+
+    def test_scoped_command_with_two_guides(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.workflow_with_local_steps(["README.md", "AGENTS.md"])
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+        self.assertEqual(plan, [range(3)])
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 2)
+
+    def test_scoped_command_cannot_skip_a_broken_middle_step(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.workflow_with_local_steps(["README.md", "tools/test_item0.py"])
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), patch.object(
+                stack, "check_workflow", side_effect=[None, SystemExit("middle failure")]):
+            with self.assertRaisesRegex(SystemExit, "middle failure"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+
+    def test_ignored_cache_and_nested_checkout_keep_the_shared_gate(self):
+        heads = self.scoped_workflows()
+        with (self.repo / ".git/info/exclude").open("a") as out:
+            out.write("\n__pycache__/\nlocal-copy/\n")
+        cache = self.repo / "templates/review/lib/__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "sample.pyc").write_bytes(b"ignored")
+        nested = self.repo / "local-copy"
+        self.git("init", "-q", str(nested))
+        (nested / "launcher").write_text("exit 1")
+        self.env["EXPECT_COMMITTED_BASE"] = str(self.repo)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assertTrue((nested / "launcher").is_file())
+        self.assert_jobs(1, compare_all=True)
+
+    def test_command_with_local_test_shares_gate(self):
+        heads = self.scoped_workflows(second="valid", companion=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_project_reader_keeps_companion_separate(self):
+        import integration_gate
+        self.assert_scoped_steps_separate(second="valid", companion="linked")
+        self.assertIn("tools/test_item0.py", integration_gate.project_test_inputs(self.repo))
+
+    def test_new_companion_runs_on_each_step(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", companion="new")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), \
+                patch.object(stack, "check_modules", wraps=stack.check_modules) as modules:
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertEqual(plan, [range(2)])
+        self.assertEqual([call.args[0].name for call in modules.call_args_list
+                          if "tools/test_new.py" in call.args[1]], ["0", "1"])
+
+    def test_tip_cannot_repair_broken_companion(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", companion="broken")
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertIn("test_item0", failure.exception.cmd)
+
+    def test_covered_command_after_suffix_replan(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", repeat=True, third="publish.sh", companion=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), \
+                patch.object(stack, "plan_ranges", wraps=stack.plan_ranges) as planner:
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+        self.assertGreater(planner.call_count, 1)
+        self.assertEqual(plan, [range(1), range(1, 3)])
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 1)
+
+    def test_covered_middle_command_can_share_forward(self):
+        heads = self.scoped_workflows(second="valid", repeat=True, third="publish.sh")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 2)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+
+    def test_covered_python_command_can_share_forward(self):
+        heads = self.scoped_workflows(second="valid", helper=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+
+    def test_middle_refresh_finishes_covered_batch(self):
+        heads = self.scoped_workflows(second="valid", third="review.sh")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 2)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+
+    def test_python_refresh_shares_tip(self):
+        heads = self.scoped_workflows(second="valid", target="batch_decisions.py")
+        self.land_chain(True, heads)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+        # Neither command changed an option source read by the text probes.
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_nontext=True)
+
+    def test_checker_refresh_is_not_a_command(self):
+        self.assert_scoped_steps_separate(second="valid", target="selftest_groups.py")
+
+    def test_refreshed_command_shares_tip(self):
+        heads = self.scoped_workflows(second="valid")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_refreshed_command_keeps_policy_boundary(self):
+        self.assert_scoped_steps_separate(second="policy")
+
+    def test_refreshed_command_keeps_stale_boundary(self):
+        self.assert_scoped_steps_separate(second="stale")
+
+    def test_refreshed_command_keeps_overlap_boundary(self):
+        self.assert_scoped_steps_separate(second="valid", repeat=True)
+
+    def test_scoped_workflow_shares_the_full_tip(self):
+        heads = self.scoped_workflows()
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        # Changing the installed project changes the fixture for every
+        # fault. Compare both trees once, just as a single combined PR does.
+        self.assert_jobs(1, compare_all=True)
+
+    def test_later_stack_keeps_scope_after_command_refresh(self):
+        heads = self.scoped_workflows(prior=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+        self.assert_jobs(1, compare_all=True)
+
+    def test_later_stack_rechecks_scope_after_caller_change(self):
+        self.assert_scoped_steps_separate(caller=True)
+
+    def test_intermediate_faults_follow_their_scenarios(self):
+        import stack
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from contextlib import nullcontext
+        affected = ("changed", "script", "before", "after")
+        other = ("other", "script", "before", "after")
+        checks = dict(load=lambda *_: SimpleNamespace(FAULTS={"a": affected, "b": other}),
+                      check_workers=lambda: {"worker": lambda: nullcontext(True)},
+                      try_way=Mock(return_value=[]), prove=Mock(return_value=["a"]))
+        with self.assertRaisesRegex(SystemExit, "broken intermediate"):
+            stack.check_workflow(self.repo, checks, self.repo, {"changed"})
+        checks["prove"].assert_called_once_with(str(self.repo), {"a": affected}, clean_ways={"changed"})
+
+    def test_unlisted_indirect_caller_stops_the_stack(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(indirect=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(SystemExit, "indirect routing failure"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+
+    def test_indirect_library_caller_and_registry(self):
+        import stack
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        lib = self.repo / "templates/review/lib"
+        lib.mkdir(parents=True, exist_ok=True)
+        (self.repo / "update.sh").write_text("# update")
+        (lib / "first.sh").write_text("bash second.sh")
+        (lib / "second.sh").write_text("bash first.sh; bash target.sh")
+        (lib / "target.sh").write_text("exit 0")
+        registry = {"commands": ["first.sh"]}
+        def direct(world):
+            world.step("target.sh")
+        def indirect(world):
+            world.step(registry["commands"][0])
+        def unrelated(world):
+            world.step("other.sh")
+        probes = {"fault": ("fault check", "second.sh", "before", "after")}
+        checks = dict(WAYS=dict(direct=direct, indirect=indirect, unrelated=unrelated),
+                      SOURCE_PROBES=set(), load=lambda *_: SimpleNamespace(FAULTS=probes))
+        with patch.object(stack, "ROOT", self.repo):
+            self.assertEqual(stack.command_scenarios(checks, "target.sh"),
+                             {"direct", "indirect", "fault check"})
+            import integration_gate as gate
+            digest = stack.launch_inventory(self.repo, "target.sh", ["direct"], vars(gate))
+            for line in ('bash "$name.sh"', 'source "$LIB_DIR/$cmd"', 'if "$LIB_DIR/$cmd"',
+                         'bash "$LIB_DIR/$cmd"', 'python3 "$LIB_DIR/$cmd"', 'bash "$name".sh',
+                         '. "$LIB_DIR/$cmd"', 'exec "${name:-x}.sh"'):
+                with self.subTest(line=line):
+                    (lib / "second.sh").write_text(line)
+                    self.assertNotEqual(digest, stack.launch_inventory(
+                        self.repo, "target.sh", ["direct"], vars(gate)))
+
+    def test_root_launcher_survives_reader_refresh_as_a_boundary(self):
+        self.assert_scoped_steps_separate(dispatch=("create-issue",
+            "import subprocess, sys\nsubprocess.run([sys.argv[1]])\n"))
+
+    def test_hidden_and_nested_launch_inputs(self):
+        import stack
+        import integration_gate as gate
+        self.integration_heads(2)
+        def digest():
+            return stack.launch_inventory(self.repo, "templates/review/lib/batch.sh",
+                                          ["stops: joint failures"], vars(gate))
+        before = digest()
+        for name in (".claude/hooks/new", "other/subdir/settings.json", "launcher"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("first")
+            added = digest()
+            self.assertNotEqual(before, added)
+            path.write_text("second")
+            self.assertNotEqual(added, digest())
+            path.unlink()
+            self.assertEqual(before, digest())
+        link = self.repo / ".claude/skills/example"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / ".agents/skills/example").mkdir(parents=True)
+        link.symlink_to("../../.agents/skills/example")
+        self.assertNotEqual(before, digest())
+        link.unlink()
+        link.symlink_to("../../tools")
+        with self.assertRaisesRegex(ValueError, "unverified launch source"):
+            digest()
+
+    def test_new_python_dispatcher_requires_a_launch_review(self):
+        self.assert_scoped_steps_separate(dispatch=("templates/review/lib/new.py",
+            "import subprocess, sys\nsubprocess.run([sys.argv[1]])\n"))
+
+    def test_shell_alias_survives_reader_refresh_as_a_boundary(self):
+        self.assert_scoped_steps_separate(dispatch=("templates/review/lib/publish.sh",
+            '\nhere=$(dirname "$0")\nbash "$here/$cmd"\n'))
+
+    def test_launch_review_tracks_coverage_and_source_membership(self):
+        import stack
+        import integration_gate as gate
+        self.scoped_workflows()
+        def digest(ways):
+            return stack.launch_inventory(self.repo, "templates/review/lib/batch.sh", ways, vars(gate))
+        ways = ["stops: joint failures"]
+        before = digest(ways)
+        self.assertNotEqual(before, digest(["the base moves"]))
+        (self.repo / "tools/test_local.py").write_text("assert True")
+        self.assertEqual(before, digest(ways))
+        (self.repo / "templates/review/lib/common.sh").unlink()
+        self.assertNotEqual(before, digest(ways))
+
+    def test_no_known_call_cannot_authorize_sharing(self):
+        import stack
+        def dynamic(world):
+            world.step(world.selected)
+        checks = dict(WAYS={"unknown": dynamic}, SOURCE_PROBES=set())
+        self.assertFalse(stack.command_scenarios(checks, "unknown.sh"))
+
+    def test_dynamic_step_alongside_known_step_stays_separate(self):
+        import stack
+        def direct(world):
+            world.step("batch.sh")
+        def helper(world):
+            world.step(world.selected)
+        def other(world):
+            helper(world)
+        checks = dict(WAYS={"direct": direct, "unknown": other}, SOURCE_PROBES=set())
+        self.assertFalse(stack.command_scenarios(checks, "batch.sh"))
+
+    def test_scoped_workflow_catches_a_failure_before_the_tip(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(broken=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(SystemExit, "broken routing"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+
+    def assert_scoped_steps_separate(self, **kwargs):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(**kwargs)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+        self.assertEqual(plan, [range(1), range(1, 2)])
+
+    def test_changed_scope_cannot_authorize_itself(self):
+        self.assert_scoped_steps_separate(change_scope=True)
+
+    def test_stale_scope_keeps_both_checks(self):
+        self.assert_scoped_steps_separate(stale=True)
+
+    def test_repeated_workflow_keeps_both_checks(self):
+        self.assert_scoped_steps_separate(repeat=True)
+
+    def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False,
+                              script='templates/review/lib/publish.sh', dynamic=False,
+                              companion=None, through_merge=False, change=None):
+        import integration_gate as gate
+        import stack
+        from unittest.mock import patch
+        probe = self.repo / "tools/test_hidden_target.py"
+        if dynamic:
+            probe.write_text(
+                "from pathlib import Path\nimport unittest\nclass Check(unittest.TestCase):\n"
+                "    def test_command(self):\n"
+                "        script = next(Path('../templates/review/lib').glob('pub*sh'))\n"
+                "        self.assertNotIn('# response handling', script.read_text())\n")
+        if companion:
+            companion_path = self.repo / "tools/test_response.py"
+            if companion != "added":
+                companion_path.write_text("import unittest\n")
+        sample = self.repo / "tools/fixtures/responses/checks.json"
+        if change in ("response", "rename", "removed", "mode", "invalid"):
+            sample.parent.mkdir(parents=True)
+            sample.write_text('{"checks": []}')
+        independent = self.integration_heads(2)
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-qb", "fixture-change")
+        manifest = self.repo / "tools/project-inputs.json"
+        spec = json.loads(manifest.read_text())
+        if change == "standin":
+            new_command = self.repo / "tools/stand-ins/provider"
+            new_command.write_text("#!/bin/sh\nexit 0\n")
+            new_command.chmod(0o755)
+        elif change == "rename":
+            sample.rename(sample.with_name("pending.json"))
+        elif change == "removed":
+            sample.unlink()
+        elif change == "mode":
+            sample.chmod(0o755)
+            sample.write_text('{"other": true}')
+        elif change == "invalid":
+            sample.write_text("{")
+        elif change == "response":
+            sample.write_text('{"checks": ["pending"]}')
+        for name in (() if change else (script, "tools/stand-ins/gh")):
+            with (self.repo / name).open("a") as out:
+                out.write("# response handling\n")
+        if companion:
+            if companion == "removed":
+                companion_path.unlink()
+            else:
+                companion_path.write_text(
+                    "import unittest\nclass Response(unittest.TestCase):\n"
+                    f"    def test_response(self): self.assertTrue({companion != 'broken'})\n")
+        for group in ("shell_readers", "fixed_paths"):
+            if script in spec[group]:
+                spec[group][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+        if policy:
+            spec["non_inputs"]["new.py"] = {"untrusted": "not reviewed"}
+        if not stale:
+            commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
+            signature = gate.scenario_signature(self.repo, commands, reviewed=spec["fixed_paths"])
+            self.assertTrue(signature)
+            spec.update(readers=signature, independent_data=signature)
+        manifest.write_text(json.dumps(spec))
+        self.commit("change the command and its test double")
+        heads = [self.git("rev-parse", "HEAD")]
+        for i, step in enumerate(independent):
+            if dynamic and not i:
+                probe.write_text("# removed assertion\n")
+                self.commit("mask a transient failure")
+            elif repeated and i:
+                with (self.repo / "tools/test_item0.py").open("a") as out:
+                    out.write("# same reader again\n")
+                self.commit("edit the same module again")
+            else:
+                self.git("cherry-pick", step)
+            heads.append(self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-q", "main")
+        if through_merge:
+            self.land_chain(True, heads)
+            rows = self.log.read_text().splitlines()
+            self.assertEqual(rows.count("closed"), 3)
+            self.assertEqual(rows.count("gate"), 2)
+            return
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            plan = stack.integration_ranges(base, heads, [self.result]*3)
+        separate = stale or policy or repeated or companion == "removed" or change in ("mode", "invalid")
+        expected = [range(i, i+1) for i in range(3)] if separate else [range(1), range(1, 3)]
+        self.assertEqual(plan, expected)
+
+    def test_new_standin_with_test_through_merge(self):
+        self.assert_fixture_suffix(change="standin", companion="added", through_merge=True)
+
+    def test_recorded_response_through_merge(self):
+        self.assert_fixture_suffix(change="response", through_merge=True)
+
+    def test_renamed_response_replans_suffix(self):
+        self.assert_fixture_suffix(change="rename")
+
+    def test_deleted_response_replans_suffix(self):
+        self.assert_fixture_suffix(change="removed")
+
+    def test_edited_response_rejects_mode_change(self):
+        self.assert_fixture_suffix(change="mode")
+
+    def test_malformed_response_keeps_boundaries(self):
+        self.assert_fixture_suffix(change="invalid")
+
+    def test_stale_response_inventory_keeps_boundaries(self):
+        self.assert_fixture_suffix(change="response", stale=True)
+
+    def test_fixture_with_own_test_through_merge(self):
+        self.assert_fixture_suffix(companion="edited", through_merge=True)
+
+    def test_fixture_with_new_local_test(self):
+        self.assert_fixture_suffix(companion="added")
+
+    def test_removed_test_after_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(companion="removed")
+
+    def test_fixture_with_broken_local_test(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.assert_fixture_suffix(companion="broken")
+        self.assertIn("test_response", failure.exception.cmd)
+
+    def test_replan_preserves_earlier_dynamic_test(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.assert_fixture_suffix(dynamic=True)
+        self.assertIn("test_hidden_target", failure.exception.cmd)
+
+    def test_replan_after_pinned_shell(self):
+        self.assert_fixture_suffix(script="templates/review/lib/device.sh")
+
+    def test_replan_after_pinned_python(self):
+        self.assert_fixture_suffix(script="templates/review/lib/triage.py")
+
+    def test_reviewed_fixture_keeps_local_suffix(self):
+        self.assert_fixture_suffix()
+
+    def test_stale_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(stale=True)
+
+    def test_changed_fixture_policy_keeps_boundaries(self):
+        self.assert_fixture_suffix(policy=True)
+
+    def test_repeated_module_after_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(repeated=True)
+
     def test_inventory_refresh_keeps_independent_suffix(self):
         import integration_gate as gate
         import json
@@ -1835,6 +2515,29 @@ esac
     def test_runner_rule_change_preserves_independent_suffix_and_checks_middle_step(self):
         self.assert_transition_boundary(True)
 
+    def insert_rule(self, source, name, extra):
+        import ast
+        matches = [node for node in ast.parse(source).body
+                   if isinstance(node, ast.FunctionDef) and node.name == name]
+        self.assertEqual(len(matches), 1, f"Expected one top-level function {name}")
+        function = matches[0]
+        first = function.body[0]
+        line = first.end_lineno if ast.get_docstring(function) is not None else first.lineno - 1
+        lines = source.splitlines(keepends=True)
+        lines.insert(line, extra + "\n")
+        changed = "".join(lines)
+        compile(changed, name, "exec")
+        return changed
+
+    def test_insert_rule_targets_one_function(self):
+        for doc in ("", '    """New wording."""\n'):
+            source = "def check(x):\n" + doc + "    return x\n"
+            changed = self.insert_rule(source, "check", "    x += 1")
+            self.assertEqual(changed, source.replace("    return", "    x += 1\n    return"))
+        for invalid in ("", source * 2):
+            with self.assertRaisesRegex(AssertionError, "one top-level function check"):
+                self.insert_rule(invalid, "check", "    x += 1")
+
     def assert_transition_boundary(self, runner):
         import integration_gate as gate
         import stack
@@ -1843,13 +2546,12 @@ esac
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "reports")
         driver = self.repo / "tools/integration_gate.py"
-        marker = '    """Check one member against its immediate parent and its own report."""'
+        name = "verify_runner" if runner else "check_transition"
         extra = '    if result == "missing": diagnostics.append("missing evidence")'
         if runner:
-            marker = '    """Compare both launchers on the same candidate shell source."""'
             extra = ('    if os.getenv("CHECK_MIDDLE") == Path(candidate).name:\n'
                      '        raise ValueError("missing evidence")')
-        driver.write_text(driver.read_text().replace(marker, marker + '\n' + extra))
+        driver.write_text(self.insert_rule(driver.read_text(), name, extra))
         manifest = self.repo / "tools/project-inputs.json"
         spec = json.loads(manifest.read_text())
         spec["fixed_paths"]["tools/integration_gate.py"] = hashlib.sha256(driver.read_bytes()).hexdigest()
@@ -2746,12 +3448,35 @@ def check_transition(parent, child, report, problems, *args):
     def test_request_during_recovery_gate_stops_submission(self):
         self.land_chain(True, self.integration_heads(2), forget=True, late_review=True)
 
+    def test_recover_after_middle_squash_before_issue_closure(self):
+        self.land_chain(True, self.integration_heads(3), stop_before_close=2)
+        self.assert_jobs(1)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+
+    def test_resume_when_close_succeeded_but_confirmation_was_lost(self):
+        self.land_chain(True, self.integration_heads(3), stop_after_close=3)
+        self.assert_jobs(1)
+        self.assertEqual(self.log.read_text().splitlines().count("gate"), 1)
+
     def land_chain(self, linked, heads=None, *, rejected=False, forget=False, reports=None, error=None,
                    completed_reports=None, missing_proof=None, review="", review_on_resume=False,
-                   late_review=False):
+                   late_review=False, stop_before_close=None, stop_after_close=None):
         heads = heads or self.tip_fixture([(i, f"true # change {i}") for i in range(4)], warm=True)
         self.git("config", "standards.issues", "fixture/issues")
         home = self.repo.parent
+        self.env["FIXTURE_TRACKER"] = "fixture/issues"
+        issues = [str(100 + i * 7) for i in range(len(heads))]
+        expected = {}
+
+        def check_closed(count):
+            tracker = json.loads(state.read_text())
+            self.assertEqual(tracker["closures"], issues[:count])
+            for i, issue in enumerate(issues):
+                self.assertEqual(tracker["issues"][issue],
+                                 expected[issue] if i < count else None)
+            self.assertEqual(self.log.read_text().splitlines().count("closed")
+                             if self.log.exists() else 0, count)
+
         remote = home / "remote.git"
         self.git("clone", "--bare", "-q", ".", str(remote))
         self.env["URL"] = str(remote)
@@ -2762,10 +3487,12 @@ def check_transition(parent, child, report, problems, *args):
             report.write_text(reports[i-1] if reports else f"task {i}")
             if i != missing_proof:
                 self.record_comparison(base, head, report)
-            command.extend([str(i), head, str(i), str(report)])
+            expected[issues[i-1]] = report.read_bytes().hex()
+            command.extend([str(i), head, issues[i-1], str(report)])
             base = head
         state = home / "state.json"
-        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[],
+        state.write_text(json.dumps(dict(heads=heads, linked=linked, merged=[], closures=[],
+                                         issues=dict.fromkeys(issues),
                                          review=review, late_log=str(self.log) if late_review else "",
                                          base=self.git("rev-parse", "HEAD"))))
         (home / "gh").write_text(r"""#!/usr/bin/env python3
@@ -2784,11 +3511,23 @@ def pr(i):
     return dict(number=i+1, state="open", merged=False, draft=False,
                 head=dict(ref=f"branch{i}", sha=heads[i], repo=dict(full_name="fixture/repo")),
                 base=dict(ref="main" if i==start else f"branch{i-1}",
-                          sha=base if i==start else heads[i-1]))
+                          sha=base if i==start else os.getenv("OLD_PARENT", heads[i-1])
+                          if not merged and i==1 else heads[i-1]))
 if args[0]=="repo":
-    print(url if args[3]=="url" else "fixture/repo")
+    print(url if "url" in args else "fixture/repo")
 elif args[0]=="issue":
-    print("CLOSED")
+    issue = args[2]
+    assert issue in data["issues"] and args[3:5]==["--repo", "fixture/issues"]
+    if args[1]=="view":
+        print("OPEN" if data["issues"][issue] is None else "CLOSED")
+    else:
+        assert args[1]=="close" and args[5]=="--body-file"
+        assert list(data["issues"]).index(issue) < len(merged)
+        if os.getenv("STOP_BEFORE_CLOSE")==issue:
+            sys.exit(1)
+        data["closures"].append(issue)
+        data["issues"][issue] = Path(args[6]).read_bytes().hex()
+        state.write_text(json.dumps(data))
 elif args[0]=="pr":
     i = int(args[2])-1
     row = pr(i)
@@ -2823,8 +3562,11 @@ elif "stacks?" in args[1] and not data["linked"]:
 elif "stacks?" in args[1]:
     print('[{"number":7,"open":true}]')
 elif args[1].endswith("stacks/7"):
-    print(json.dumps(dict(number=7, open=True, base=dict(ref="main"),
-                          pull_requests=[pr(i) for i in range(start,len(heads))])))
+    rows = [pr(i) for i in range(start,len(heads))]
+    if os.getenv("OLD_PARENT"):
+        for member in rows:
+            member["head"].pop("repo")
+    print(json.dumps(dict(number=7, open=True, base=dict(ref="main"), pull_requests=rows)))
 elif args[1].endswith("/merge-async"):
     assert int(args[1].split("/")[-2])==start+1 and "sha="+heads[start] in args
     assert os.environ["STACK_UPPER"]==",".join(heads[start+1:])
@@ -2852,6 +3594,7 @@ else:
         if error:
             self.assertIn(error, diagnostic)
         interrupted = json.loads(state.read_text())
+        check_closed(0)
         if rejected:
             self.assertFalse(interrupted["merged"])
             self.assertFalse(interrupted.get("interrupted"))
@@ -2871,6 +3614,7 @@ else:
             blocked = self.invoke(*command, succeeds=False)
             self.assertIn("PR 1: changes requested", blocked)
             self.assertEqual(json.loads(state.read_text())["merged"], [])
+            check_closed(0)
             return
         if review_on_resume:
             interrupted["decision"] = "REVIEW_REQUIRED"
@@ -2878,10 +3622,23 @@ else:
             blocked = self.invoke(*command, succeeds=False)
             self.assertIn("PR 2: approval required", blocked)
             self.assertEqual(json.loads(state.read_text())["merged"], [])
+            check_closed(0)
             interrupted["decision"] = "APPROVED"
             state.write_text(json.dumps(interrupted))
+        stop = stop_before_close or stop_after_close
+        if stop:
+            point = "STOP_BEFORE_CLOSE" if stop_before_close else "STOP_AFTER_CLOSE"
+            self.env[point] = issues[stop-1]
+            diagnostic = self.invoke(*command, succeeds=False)
+            del self.env[point]
+            self.assertIn("MERGED, closure unconfirmed", diagnostic)
+            partial = json.loads(state.read_text())["merged"]
+            self.assertEqual(len(partial), stop)
+            check_closed(stop-1 if stop_before_close else stop)
         self.invoke(*command)
+        check_closed(len(heads))
         self.invoke(*command)
+        check_closed(len(heads))
         merged = json.loads(state.read_text())["merged"]
         self.assertEqual(len(merged), len(heads))
         self.assertEqual(self.log.read_text().splitlines().count("closed"), len(heads))

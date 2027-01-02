@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import time
+import types
 from pathlib import Path
 import subprocess
 import sys
@@ -206,24 +207,25 @@ def launcher_program(prefix):
     return prefix
 
 
-def group_runner(roots):
+def group_runner(roots, trusted=None):
     """Use only the base runner. Changed execution machinery needs its own full run."""
+    trusted = trusted or ROOT
     lib = Path("templates/review/lib")
     runner = lib / "selftest_groups.py"
     for path in (runner, Path("tools/selftest_context.py"), Path("tools/scripts-key.sh"),
                  *SOURCE_CHECKS):
-        if not (ROOT / path).is_file():
+        if not (trusted / path).is_file():
             return None
-        original = (ROOT / path).read_bytes()
+        original = (trusted / path).read_bytes()
         if any((root / path).is_symlink() or not (root / path).is_file()
-               or (root / path).stat().st_mode & 0o111 != (ROOT / path).stat().st_mode & 0o111
+               or (root / path).stat().st_mode & 0o111 != (trusted / path).stat().st_mode & 0o111
                or (path == runner and not same_runner(original, (root / path).read_bytes()))
                or (path != runner and path not in SOURCE_CHECKS and (root / path).read_bytes() != original)
                for root in roots):
             return None
     script = lib / "selftest.sh"
     launcher = None
-    for root in (ROOT, *roots):
+    for root in (trusted, *roots):
         path = root / script
         if not path.is_file() or path.is_symlink() or not os.access(path, os.X_OK):
             return None
@@ -233,12 +235,12 @@ def group_runner(roots):
             return None
         launcher = prefix
     workers = Path("tools/check_workers.py")
-    if (ROOT / workers).exists():
+    if (trusted / workers).exists():
         for root in roots:
             if ((root / workers).is_symlink() or not (root / workers).is_file()
-                    or (root / workers).read_bytes() != (ROOT / workers).read_bytes()):
+                    or (root / workers).read_bytes() != (trusted / workers).read_bytes()):
                 return None
-    spec = importlib.util.spec_from_file_location("groups", ROOT / runner)
+    spec = importlib.util.spec_from_file_location("groups", trusted / runner)
     groups = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(groups)
     return groups
@@ -890,15 +892,16 @@ def same_reader(before, after, name):
     return ast.dump(old) == ast.dump(new)
 
 
-def shared_data_reader(root, inputs, changed_readers=()):
+def shared_data_reader(root, inputs, changed_readers=(), trusted=None):
     """Only an independently reviewed reader inventory can exempt data edits.
 
     The command inventory alone says nothing about document comparisons.
     Pin that separate conclusion to the same executable snapshot. Keep reader
     changes isolated even after a refresh unless only scheduling or literal faults changed.
     """
+    trusted = trusted or ROOT
     try:
-        manifest = ROOT / "tools/project-inputs.json"
+        manifest = trusted / "tools/project-inputs.json"
         if manifest.is_symlink():
             return True
         review = json.loads(manifest.read_text())
@@ -920,13 +923,13 @@ def shared_data_reader(root, inputs, changed_readers=()):
             if hashlib.sha256(data).hexdigest() != expected:
                 if not all(item.endswith(".md") for item in inputs):
                     return True
-                original = (ROOT / "tools" / name).read_bytes()
+                original = (trusted / "tools" / name).read_bytes()
                 if hashlib.sha256(original).hexdigest() != expected or not same_reader(original, data, name):
                     return True
             # Keep the checker's own directory conservative. Elsewhere,
             # match audited paths just as command_checks does. References
             # are checked on each intermediate revision by check_references.
-            local = Path(__file__).with_name(name)
+            local = trusted / "tools" / name
             driver = "tools/" + name
             for item in inputs:
                 basename = Path(item).name
@@ -950,10 +953,10 @@ def shared_data_reader(root, inputs, changed_readers=()):
 SELFTEST = "templates/review/lib/selftest.sh"
 
 
-def changed_sections(parent, child):
+def changed_sections(parent, child, trusted=None):
     """Compare programs assembled by the base runner, not diff line numbers."""
     try:
-        groups = group_runner([parent, child])
+        groups = group_runner([parent, child], trusted)
         if groups is None:
             return set()
         programs = []
@@ -987,10 +990,389 @@ def section_batches(batches, sections):
     return result
 
 
-def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed_readers=()):
+def resolved_steps(code, namespace, closure):
+    """Check all step operands, including those next to a known command."""
+    import inspect
+    import textwrap
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(code)))
+    except (OSError, SyntaxError, TypeError):
+        return False
+    nodes = list(ast.walk(tree))
+    calls = [node for node in nodes if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == "step"]
+    if not calls or sum(isinstance(n, ast.Attribute) and n.attr == "step" for n in nodes) != len(calls):
+        return False
+
+    def literal(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in code.co_varnames:
+                writes = [n for n in nodes if isinstance(n, ast.Name) and n.id == node.id
+                          and isinstance(n.ctx, ast.Store)]
+                if len(writes) == 1:
+                    for assignment in tree.body[0].body:
+                        if (isinstance(assignment, ast.Assign) and assignment.targets == writes
+                                and assignment.lineno < node.lineno and isinstance(assignment.value, ast.Constant)):
+                            return assignment.value.value
+                return None
+            return closure.get(node.id, namespace.get(node.id))
+        if isinstance(node, ast.Subscript):
+            table = literal(node.value)
+            key = literal(node.slice)
+            if type(table) in (dict, list, tuple) and type(key) in (int, str):
+                try:
+                    return table[key]
+                except (KeyError, TypeError, IndexError):
+                    return None
+        return None
+
+    return all(call.args and type(literal(call.args[0])) is str for call in calls)
+
+
+def scenario_commands(entry):
+    """Follow literals through the reviewed driver's helpers without running them."""
+    found = set()
+    seen = set()
+
+    def visit(value, closure=None):
+        if id(value) in seen:
+            return
+        seen.add(id(value))
+        if isinstance(value, types.FunctionType):
+            captures = dict(zip(value.__code__.co_freevars,
+                                (cell.cell_contents for cell in value.__closure__ or ())))
+            visit(value.__code__, captures)
+            visit(value.__defaults__)
+            visit(value.__kwdefaults__)
+            for cell in value.__closure__ or ():
+                visit(cell.cell_contents)
+        elif isinstance(value, types.CodeType):
+            if "step" in value.co_names and not resolved_steps(value, namespace, closure or {}):
+                raise ValueError("unresolved driver step")
+            for item in value.co_consts:
+                visit(item)
+            for name in value.co_names:
+                visit(namespace.get(name))
+                for methods in classes:
+                    visit(methods.get(name))
+        elif isinstance(value, (staticmethod, classmethod)):
+            visit(value.__func__)
+        elif isinstance(value, str):
+            found.update(re.findall(r"[\w-]+[.](?:sh|py)\b", value))
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                visit(key)
+                visit(item)
+        elif isinstance(value, (tuple, list, set, frozenset)):
+            for item in value:
+                visit(item)
+
+    namespace = entry.__globals__
+    classes = [vars(cls) for cls in namespace.values()
+               if isinstance(cls, type) and cls.__module__ == entry.__module__]
+    visit(entry)
+    return found
+
+
+def library_callers(root, command):
+    """Trace back through the pinned library, retaining every possible literal edge."""
+    lib = root / "templates/review/lib"
+    scripts = {path.name: path for path in lib.iterdir()
+               if path.suffix in (".sh", ".py") and path.name != "selftest.sh"}
+    scripts["update.sh"] = root / "update.sh"
+    callers = {command}
+    edges = {}
+    for key, path in scripts.items():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("unverified library reader")
+        source = path.read_text()
+        edges[key] = {name for name in scripts if name in source or (
+            name.endswith(".py") and path.suffix == ".py"
+            and re.search(r"\b" + re.escape(name[:-3]) + r"\b", source))}
+    while True:
+        more = {key for key, names in edges.items() if names & callers} - callers
+        if not more:
+            return callers
+        callers.update(more)
+
+
+def launch_inventory(root, command, ways, compare):
+    """Bind the coverage review to all possible callers, including dynamic ones.
+
+    Review this independently of preflight's reader refresh. A script need not
+    mention the command by name to dispatch it. Only the command under review
+    and separately checked local test programs are outside the caller set.
+    """
+    linked = compare["project_test_inputs"](root)
+    records = {}
+    def fail(error):
+        raise error
+
+    # A launcher can be extensionless, or read its command from data.
+    # Only the checkout's own Git metadata is outside the project.
+    for folder, dirs, files in os.walk(root, onerror=fail):
+        directory = Path(folder)
+        for part in dirs + files:
+            path = directory / part
+            key = path.relative_to(root).as_posix()
+            if key == ".git":
+                if part in dirs:
+                    dirs.remove(part)
+                continue
+            if path.is_symlink():
+                target = os.readlink(path)
+                if (directory != root / ".claude/skills" or target != "../../.agents/skills/" + part
+                        or not (root / ".agents/skills" / part).is_dir()):
+                    raise ValueError("unverified launch source")
+                records[key] = ["skill", target]
+                continue
+            if path.is_dir() or key in {command, "tools/project-inputs.json"}:
+                continue
+            if (path.parent == root / "tools" and compare["local_test"](path)
+                    and key not in linked):
+                continue
+            if not path.is_file():
+                raise ValueError("unreadable launch source")
+            records[key] = [stat.S_IMODE(path.stat().st_mode) & 0o111,
+                            hashlib.sha256(path.read_bytes()).hexdigest()]
+    payload = json.dumps([command, sorted(ways), records], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def command_scenarios(checks, name, root=None):
+    """Add evidence to a reviewed scope. Absence of a literal never grants sharing."""
+    command = Path(name).name
+    root = root or ROOT
+    callers = library_callers(root, command)
+    try:
+        scenarios = {key for key, entry in checks["WAYS"].items()
+                     if key not in checks["SOURCE_PROBES"] and callers & scenario_commands(entry)}
+    except ValueError:
+        return set()
+    if not scenarios:
+        return set()
+    faults = checks["load"](str(root / "tools/faults.py"), "workflow_faults").FAULTS
+    scenarios.update(item[0] for item in faults.values() if item[1] in callers
+                     and item[0] not in checks["SOURCE_PROBES"])
+    return scenarios
+
+
+def workflow_scope(start, parent, child, paths, modules, checks, compare, *, trusted):
+    """Only the original checker can say which project scenarios run a command."""
+    manifest = "tools/project-inputs.json"
+    commands = paths - {manifest} - modules
+    if (manifest not in paths or not commands
+            or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)", name)
+                       and name not in {SELFTEST, "templates/review/lib/selftest_groups.py"} for name in commands)):
+        return None
+    try:
+        # A replanned suffix must not certify its own launcher or checker.
+        # Read the original evidence with the original inventory functions.
+        if start != trusted:
+            import runpy
+            compare = runpy.run_path(str(trusted / "tools/integration_gate.py"))
+            checks = runpy.run_path(str(trusted / "tools/whole-way.py"))
+        baseline = json.loads((trusted / manifest).read_text())
+        scope = baseline["workflow_scenarios"]
+        ways = set()
+        for name in commands:
+            # The command itself is verified below against both inventories.
+            # Only changes to potential callers invalidate its scenario map.
+            callers = compare["scenario_signature"](trusted, {name})
+            if not callers or scope[name]["callers"] != callers:
+                return None
+            selected = scope[name]["ways"]
+            if not isinstance(selected, list) or not selected:
+                return None
+            # Neither a partial literal match nor refreshing ordinary hashes
+            # certifies that a new dispatcher cannot reach the command.
+            review = baseline["launch_reviews"][name]
+            if any(launch_inventory(root, name, selected, compare) != review
+                   for root in dict.fromkeys((trusted, start, parent, child))):
+                return None
+            observed = command_scenarios(checks, name, trusted)
+            if not observed:
+                return None
+            ways.update(observed)
+            ways.update(selected)
+        if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
+            return None
+        # The same command may have changed earlier. Its digest can move,
+        # but the reviewed policy and every potential caller must survive.
+        if parent != trusted and not reviewed_workflow_inputs(trusted, trusted, parent, commands | {manifest}, compare):
+            return None
+        return ways if reviewed_workflow_inputs(parent, parent, child, paths, compare, modules) else None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def fixture_change(parent, child, name):
+    """Recognize versioned test inputs covered by the original scenario signature."""
+    path = Path(name)
+    if path.parts[0] != "tools" or any(part.startswith(".") or part == "__pycache__" for part in path.parts):
+        return False
+    command = path.parent == Path("tools/stand-ins") and path.suffix != ".md"
+    data = (any(part in {"fixtures", "testdata", "responses"} for part in path.parts[1:-1])
+            and path.suffix in {".json", ".txt", ".csv", ".xml"})
+    if not (command or data):
+        return False
+    # The full gate still runs on this revision. Missing on one side covers
+    # additions and removals, including the two halves of a rename.
+    modes = set()
+    for root in (parent, child):
+        source = root / path
+        if source.is_symlink():
+            return False
+        if not source.exists():
+            continue
+        if not source.is_file():
+            return False
+        modes.add(source.stat().st_mode)
+        if data:
+            if source.stat().st_mode & 0o111:
+                return False
+            text = source.read_text(encoding="utf-8")
+            if "\0" in text:
+                return False
+            if path.suffix == ".json":
+                json.loads(text)
+    return len(modes) == 1
+
+
+def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
+    """Reuse the original reader policy after checking each changed executable."""
+    manifest = "tools/project-inputs.json"
+    # Local tests are checked on each checkout, including the isolated
+    # one. They may accompany a command only if both inventories keep
+    # them out of the project and the original checker recognizes them.
+    local = set(modules)
+    commands = paths - {manifest} - local
+    if manifest not in paths or not commands:
+        return False
+    try:
+        baseline = json.loads((start / manifest).read_text())
+        # The new command can change its own behaviour. It cannot broaden
+        # the reviewed scope, replace a runner or change test discovery.
+        old = json.loads((parent / manifest).read_text())
+        new = json.loads((child / manifest).read_text())
+        if old != baseline or "standalone" in old:
+            return False
+        for name in local:
+            before, after = parent / name, child / name
+            if (not compare["local_test"](after) or before.is_symlink()
+                    or (before.exists() and (not compare["local_test"](before)
+                        or before.stat().st_mode != after.stat().st_mode))):
+                return False
+        for name in commands | {manifest}:
+            if name != manifest and name.startswith("tools/"):
+                if not fixture_change(parent, child, name):
+                    return False
+                continue
+            if name != manifest and not re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)", name):
+                return False
+            left, right = parent / name, child / name
+            if (left.is_symlink() or right.is_symlink() or not left.is_file()
+                    or not right.is_file() or left.stat().st_mode != right.stat().st_mode):
+                return False
+            if name == manifest or name == SELFTEST:
+                # The inventory binds the launcher. The isolated gate checks the suite.
+                continue
+            pins = [group for group in ("shell_readers", "fixed_paths") if name in old[group]]
+            for spec, path in ((old, left), (new, right)):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if not pins or any(spec[group].get(name) != digest for group in pins):
+                    return False
+            for group in pins:
+                old[group].pop(name)
+                new[group].pop(name)
+        for spec in (old, new):
+            if spec.pop("independent_data") != spec.pop("readers"):
+                return False
+        if old != new:
+            return False
+        audit = compare["audited_commands"]
+        original = audit(start)
+        if original is None or (parent != start and audit(parent) != original) or audit(child) != original:
+            return False
+        linked = compare["project_test_inputs"]
+        original_tests = linked(parent)
+        if original_tests & local or original_tests != linked(child):
+            return False
+        return True
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        return False
+
+
+def check_workflow(root, checks, start, ways):
+    """Prove the prefix before a later edit can hide a failure."""
+    faults = checks["load"](str(start / "tools/faults.py"), "workflow_faults").FAULTS
+    affected = {key: fault for key, fault in faults.items() if fault[0] in ways}
+    with tempfile.TemporaryDirectory() as work:
+        for name in sorted(ways):
+            with checks["check_workers"]()["worker"]() as acquired:
+                require(acquired is not None, "No worker for the intermediate workflow")
+                problems = checks["try_way"](str(root), work, name)
+                require(not problems, f"Intermediate workflow failed in {name}: {problems}")
+    if affected:
+        require(not checks["prove"](str(root), affected, clean_ways=ways),
+                "Missed a broken intermediate workflow")
+
+
+def workflow_batches(batches, changes, scopes, linked, refreshed=()):
+    """Keep local checks and the command's scenarios on every intermediate tree."""
+    result = []
+    carry = None
+    touched = set()
+    readers = set()
+    for batch in batches:
+        paths = set().union(*(changes[i][0] for i in batch))
+        # Only the grouping comparison discounts a verified derived file.
+        # This member still ends the batch unless it has its own coverage.
+        derived = len(batch) == 1 and batch.start in refreshed
+        if derived:
+            paths.discard("tools/project-inputs.json")
+        if carry and not any(linked[batch.start:batch.stop+1]) and paths.isdisjoint(touched):
+            shared = set().union(*(changes[i][3] for i in batch)) - {"unaudited reader"}
+            # A changed workflow suspended the general audit. Its reviewed
+            # scenario set is replayed below for each intermediate checkout.
+            # Do not extend that exception to installed text or other drivers.
+            local = readers.isdisjoint(shared) and all(
+                files and files <= modules | docs and effects and "integration data" not in effects
+                and all(p.endswith(".md") for p in docs)
+                and not any(p.startswith(("templates/", ".agents/", ".claude/")) for p in docs)
+                for files, modules, docs, effects in changes[batch.start:batch.stop])
+            command = derived or (all(changes[i][3] for i in batch) and SELFTEST not in paths
+                       and all(p.startswith("templates/review/lib/") and p.endswith(".sh") for p in paths))
+            if local or command:
+                result[-1] = range(result[-1].start, batch.stop)
+                touched.update(paths)
+                if local:
+                    readers.update(shared)
+                    for i in batch:
+                        scopes[i] = carry
+                else:
+                    carry = None
+                continue
+        result.append(batch)
+        carry = scopes.get(batch.start) if len(batch) == 1 else None
+        touched = set(paths)
+        readers.clear()
+    return result
+
+
+def integration_ranges(base, heads, snapshots):
+    """Plan against the same Git contents that the shared gate will execute."""
+    with tempfile.TemporaryDirectory() as folder:
+        start = Path(folder)
+        unpack(base, start)
+        return plan_ranges(base, heads, snapshots, start, trusted=start)
+
+
+def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(), *, trusted):
     """Use the base's own fixture reader. A shared file or unknown input stays separate."""
     separate = [range(i, i+1) for i in range(len(heads))]
-    start = start or ROOT
     driver = start / "tools/integration_gate.py"
     if not driver.is_file():
         return separate
@@ -1006,6 +1388,16 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
     if (not required.issubset(checks) or "integration_batches" not in compare
             or "check_transition" not in compare):
         return separate
+    # Discover edits across the entire chain before a checker change can
+    # split it. A later test rewrite must not hide an earlier failure.
+    transitions = []
+    previous = base
+    for head in heads:
+        paths = set(output("git", "diff", "--no-renames", "--name-only", previous, head).splitlines())
+        modules = {p for p in paths if re.fullmatch(
+            r"tools/(test_[a-zA-Z0-9_]+[.]py|test-[a-zA-Z0-9_-]+[.]sh)", p)}
+        transitions.append((paths, modules))
+        previous = head
     suffix = []
     changes = []
     commands = compare.get("standalone_commands")
@@ -1017,16 +1409,18 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
     independent_docs = independent_modules
     command_tests = {}
     sections = {}
+    scopes = {}
+    refreshed = set()
     separate_remaining = False
     # Remember the last trusted parent. An isolated transition need not
     # disable batching forever when its changes have been fully undone.
-    trusted = base
+    trusted_revision = base
     suspended = False
     with tempfile.TemporaryDirectory() as tmp:
         parent = start
         # A link outside the snapshot can change between checking the tip
         # and landing a member. Use the same exclusions as publication.
-        has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
+        has_link = runpy.run_path(str(trusted / "tools/integration_gate.py"))["has_link"]
         linked = [has_link(start)]
         for index, (head, report) in enumerate(zip(heads, snapshots)):
             child = Path(tmp, str(index))
@@ -1035,14 +1429,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             linked.append(has_link(child))
             # Both the checker edit and its reversal keep their own gates.
             # Only the next step sees the original checker and all its inputs.
-            if suspended and tree(base) == tree(trusted):
+            if suspended and tree(base) == tree(trusted_revision):
                 eligible, independent_modules, independent_docs = prior_permissions
                 suspended = False
                 separate_remaining = False
-            paths = set(output("git", "diff", "--no-renames", "--name-only", base, head).splitlines())
-            modules = {p for p in paths if re.fullmatch(r"tools/test_[a-zA-Z0-9_]+[.]py", p)}
-            shell_tests = {p for p in paths if re.fullmatch(r"tools/test-[a-zA-Z0-9_-]+[.]sh", p)}
-            modules.update(shell_tests)
+            paths, modules = transitions[index]
+            shell_tests = {p for p in modules if p.endswith(".sh")}
             # Every document still goes through reference and local reader
             # checks. Installed templates can additionally change project behaviour.
             docs = {p for p in paths if p.endswith(".md")}
@@ -1092,7 +1484,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             if (unknown == {SELFTEST} and not suspended and inventory is not None
                     and not unavailable and not inherited and not linked[index]
                     and not linked[index+1] and audit(child) == eligible):
-                programs = changed_sections(parent, child)
+                programs = changed_sections(parent, child, trusted)
                 if programs:
                     unknown.clear()
             # A separate transition outside the project readers need not
@@ -1107,7 +1499,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                       and audit(child) == inventory)
             if unknown and not stable:
                 if not suspended:
-                    trusted = base
+                    trusted_revision = base
                     prior_permissions = eligible, independent_modules, independent_docs
                     suspended = True
                 # Keep the workflow step separate. Authorize later local
@@ -1134,7 +1526,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             for name in (paths - modules - docs - eligible):
                 for root in (parent, child):
                     command_tests.setdefault(index, set()).update(
-                        command_checks(root, root / name))
+                        command_checks(root, root / name, trusted=trusted))
             consumers = set()
             if eligible:
                 for name in paths & eligible:
@@ -1150,7 +1542,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                         # import. Walk the two actual graphs at this transition.
                         for root in (parent, child):
                             command_tests.setdefault(index, set()).update(
-                                command_checks(root, root / name, consumers, standalone=eligible))
+                                command_checks(root, root / name, consumers, standalone=eligible, trusted=trusted))
             scripts = paths - modules - docs
             # The self-test body is checked by verify and transition checks.
             # It is not executed by the project scenarios. Any number of
@@ -1175,21 +1567,21 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             # never change. Select its existing version before a later edit
             # can repair the first one and conceal the disagreement.
             data_paths = docs - eligible
-            if data_paths and shared_data_reader(parent, data_paths, changed_readers):
+            if data_paths and shared_data_reader(parent, data_paths, changed_readers, trusted):
                 effects.add("integration data")
             for name in data_paths:
                 for root in (parent, child):
-                    affected = set(command_checks(root, root / name))
+                    affected = set(command_checks(root, root / name, trusted=trusted))
                     effects.update(affected)
                     command_tests.setdefault(index, set()).update(affected)
             for name in modules:
                 # A changed helper can affect another test before its own PR.
                 for root in (parent, child):
-                    affected = set(command_checks(root, root / name))
+                    affected = set(command_checks(root, root / name, trusted=trusted))
                     effects.update(affected)
                     command_tests.setdefault(index, set()).update(affected)
                 for earlier_name in set().union(*(row[1] for row in changes)):
-                    if name in command_checks(child, child / earlier_name):
+                    if name in command_checks(child, child / earlier_name, trusted=trusted):
                         effects.add(earlier_name)
             # Locally executed readers cannot hide failures on the
             # intermediate checkout. Keep dependencies between changed
@@ -1246,6 +1638,33 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                 else:
                     isolate = snapshot([parent], ignore_content=ignored) != snapshot(
                         [child], ignore_content=ignored)
+            # A repeated command must finish its own gate. Replan from
+            # that checkout instead of extending coverage across the overlap.
+            workflow_files = paths - modules - {"tools/project-inputs.json"}
+            if (isolate and not separate_remaining and index + 1 < len(heads)
+                    and not linked[index] and not linked[index+1]
+                    and workflow_files.isdisjoint(transitions[index+1][0])):
+                selected = workflow_scope(start, parent, child, paths, modules, checks, compare, trusted=trusted)
+                if selected:
+                    scopes[index] = selected
+                    isolate = False
+            # Validate the refresh with the original checker. It can follow
+            # a covered command, but never authorizes sharing with a successor.
+            # Keep the original isolation and suffix planning below.
+            if (isolate and scopes and not separate_remaining
+                    and not linked[index] and not linked[index+1]
+                    and "tools/project-inputs.json" in paths
+                    and SELFTEST not in paths and "templates/review/lib/selftest_groups.py" not in paths
+                    and all(p.startswith("templates/review/lib/") for p in workflow_files)
+                    and reviewed_workflow_inputs(parent, parent, child, paths, compare, modules)):
+                refreshed.add(index)
+            if (not isolate and not separate_remaining) or index in refreshed:
+                problems = []
+                workers = (checks["load"], checks["check_workers"]) if "verified_revision" in compare else ()
+                compare["check_transition"](parent, child, report.read_text(), problems,
+                    checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
+                    checks["lost_cases"], checks["says_why"], *workers)
+                require(not problems, f"Step {index+1}: " + "\n".join(problems))
             if isolate or separate_remaining:
                 # The changed checker owns each subsequent report. Continue
                 # collecting modules here so the local checks below still run
@@ -1276,7 +1695,11 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                                   and all(re.fullmatch(r"tools/[\w-]+[.]py", p) for p in readers)
                                   and local_check_suffix(head, heads[offset:])
                                   and refreshed_readers(parent, child, audit_reader, readers=readers))
-                        if not (per_step or replan) and any(changes_gate(name, parent, child, audit_reader)
+                        # The changed command and its double keep their own full
+                        # gate. Only the remaining members use the new checkout.
+                        workflow = (not linked[index] and not linked[index+1]
+                                    and reviewed_workflow_inputs(start, parent, child, paths, compare, modules))
+                        if not (per_step or replan or workflow) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
                             base, parent = head, child
@@ -1286,18 +1709,12 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                             # Carry every changed helper across boundaries. A refreshed
                             # inventory alone cannot exclude new document dependencies.
                             updated = set(changed_readers).union(readers)
-                            rest = integration_ranges(head, heads[offset:], snapshots[offset:],
-                                                      child, active, updated)
+                            rest = plan_ranges(head, heads[offset:], snapshots[offset:],
+                                                      child, active, updated, trusted=trusted)
                         suffix = [range(offset + batch.start, offset + batch.stop) for batch in rest]
                     break
                 base, parent = head, child
                 continue
-            problems = []
-            workers = (checks["load"], checks["check_workers"]) if "verified_revision" in compare else ()
-            compare["check_transition"](parent, child, report.read_text(), problems,
-                checks["USER_ASKS"], checks["asks_of_user"], checks["cases_of"],
-                checks["lost_cases"], checks["says_why"], *workers)
-            require(not problems, f"Step {index+1}: " + "\n".join(problems))
             # A combined gate reads the last report. A removal must keep
             # its own explanation even when later reports say nothing.
             if "self-test" in effects:
@@ -1312,7 +1729,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                     effects.clear()
                 elif (paths == {SELFTEST} and not linked[index] and not linked[index+1]
                       and not inherited):
-                    sections[index] = changed_sections(parent, child)
+                    sections[index] = changed_sections(parent, child, trusted)
             changes.append((paths, modules, docs, effects))
             base, parent = head, child
         # Documents outside the installed project have their own transition
@@ -1322,6 +1739,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             [(paths, set() if linked[i] or linked[i+1] else effects)
              for i, (paths, _, _, effects) in enumerate(changes)], checked_locally=local)
         batches = section_batches(batches, sections)
+        batches = workflow_batches(batches, changes, scopes, linked, refreshed)
         earlier = set(inherited)
         for index, (files, modules, docs, effects) in enumerate(changes):
             root = Path(tmp, str(index))
@@ -1330,7 +1748,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             # earlier test, and a later step can hide that failure again.
             # A later test edit can mask a failure even if its call target
             # is computed dynamically. Exercise the version still in force.
-            future = set().union(*(row[1] for row in changes[index + 1:]))
+            future = set().union(*(row[1] for row in transitions[index + 1:]))
             existing = {p for p in future if (root / p).is_file() and not (root / p).is_symlink()}
             # Carry changed tests forward. A pre-existing reader selected
             # for one command is selected again by command_checks whenever
@@ -1347,6 +1765,8 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
             if needed:
                 check_modules(root, needed)
             tip = next((batch[-1] for batch in batches if index in batch[:-1]), None)
+            if index in scopes and tip is not None:
+                check_workflow(root, checks, start, scopes[index])
             if (docs or "project" in effects) and tip is not None:
                 previous = Path(tmp, str(index-1)) if index else start
                 check_references(previous, root, checks, start, audited, Path(tmp, str(tip)))
@@ -1544,8 +1964,9 @@ def literal_filenames(data):
                      if isinstance(node, ast.Constant) and isinstance(node.value, str))
 
 
-def command_checks(root, command, consumers=None, *, standalone=()):
+def command_checks(root, command, consumers=None, *, standalone=(), trusted=None):
     """Run existing tests before a later PR can weaken their assertions."""
+    trusted = trusted or ROOT
     tools = root / "tools"
     helpers = {path: path.read_bytes() for folder in (tools, root / "templates/review/lib")
                for path in folder.glob("*") if path.suffix in {".py", ".sh"}
@@ -1554,7 +1975,7 @@ def command_checks(root, command, consumers=None, *, standalone=()):
     # directories. Never trust a candidate declaration. A new or edited
     # loader is a potential reader of every command until reviewed.
     try:
-        audit = json.loads((ROOT / "tools/project-inputs.json").read_text())
+        audit = json.loads((trusted / "tools/project-inputs.json").read_text())
     except (OSError, ValueError):
         audit = {}
     reviewed = audit.get("fixed_paths", {}) if isinstance(audit, dict) else {}
@@ -1575,7 +1996,7 @@ def command_checks(root, command, consumers=None, *, standalone=()):
         relative = item.relative_to(root)
         if item not in helpers or item.resolve() != root.resolve() / relative:
             return False
-        original = ROOT / relative
+        original = trusted / relative
         if not original.is_file() or original.is_symlink() or item.stat().st_mode != original.stat().st_mode:
             return False
         digest = hashlib.sha256(helpers[item]).hexdigest()
@@ -1818,13 +2239,18 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
         fcntl.flock(guard, fcntl.LOCK_EX)
         clean_base()
         current_report()
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as contexts:
+            checker = ROOT
+            if batch is not None:
+                checker = contexts.enter_context(checkout(Path(tmp), "base", base))
+                checker_stamp = checkout_stamp(checker)
             change = Path(tmp) / "change"
             change.mkdir()
             unpack(head, change)
             import runpy
-            has_link = runpy.run_path(str(Path(__file__).with_name("integration_gate.py")))["has_link"]
-            linked = has_link(ROOT) or has_link(change)
+            rules = checker / "tools/integration_gate.py" if batch else Path(__file__).with_name("integration_gate.py")
+            has_link = runpy.run_path(str(rules))["has_link"]
+            linked = has_link(checker) or has_link(change)
             if not linked and member and chain_pass(folder, base, head, report, member, environment):
                 print(f"{head}: covered by the checked stack")
                 return
@@ -1846,10 +2272,12 @@ def gate(head, result, expected=None, *member, pull_number=None, batch=None):
             try:
                 subprocess.run([sys.executable, "tools/whole-way.py", "--gate", change,
                                 "--result", snapshot, "--progress", progress,
-                                "--fault-cache", cache, "--retry-history", history], cwd=ROOT, check=True)
+                                "--fault-cache", cache, "--retry-history", history], cwd=checker, check=True)
             finally:
                 try:
                     clean_base()
+                    if batch is not None:
+                        require(checkout_stamp(checker) == checker_stamp, "The committed checker changed")
                     require(checkout_stamp(change) == original, "The candidate changed during integration")
                 except BaseException:
                     if progress.exists():
@@ -1956,6 +2384,38 @@ def native_stack(repo, number):
     return current[0] if current else None
 
 
+def matches_parent(repo, pr, branch, revision, previous=None):
+    """Only an upper member may report an old commit on its parent's branch."""
+    if pr["base"]["ref"] != branch:
+        return False
+    old = pr["base"]["sha"]
+    if old == revision:
+        return True
+    child = pr["head"]
+    if (previous is None or child["ref"] == branch
+            or not all(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha)
+                       for sha in (previous, old, revision, child["sha"]))):
+        return False
+    # The stack endpoint can omit repository identities. Bind the
+    # individual open PR to the two refs before consulting branch tips.
+    current = json.loads(output("gh", "api", f"repos/{repo}/pulls/{pr['number']}"))
+    if (current["number"] != pr["number"] or current["state"] != "open"
+            or current["base"]["ref"] != branch or current["base"]["sha"] not in (old, revision)
+            or (current["head"]["repo"] or {}).get("full_name") != repo
+            or current["head"]["ref"] != child["ref"] or current["head"]["sha"] != child["sha"]):
+        return False
+    # The stale commit must belong to this step, not the shared history.
+    # Require both exact refs from one live snapshot. No cached evidence
+    # can authorize a different parent or a child rewritten after review.
+    refs = {"refs/heads/" + branch: revision, "refs/heads/" + child["ref"]: child["sha"]}
+    url = output("gh", "repo", "view", repo, "--json", "url", "-q", ".url")
+    lines = output("git", "ls-remote", "--refs", "--exit-code", url, *refs).splitlines()
+    return (len(lines) == 2 and set(lines) == {sha + "\t" + ref for ref, sha in refs.items()}
+            and output("git", "merge-base", old, revision) == old
+            and output("git", "merge-base", old, previous) != old
+            and output("git", "merge-base", revision, child["sha"]) == revision)
+
+
 def native_pair(repo, branch, base, lower, upper):
     """Both reviewed steps must be the first two open members, in that order."""
     stack = native_stack(repo, lower[0])
@@ -1967,10 +2427,12 @@ def native_pair(repo, branch, base, lower, upper):
     numbers = [str(p["number"]) for p in opened]
     require(chain["number"] == stack and chain["open"] and chain["base"]["ref"] == branch
             and len(opened) >= 2 and len(numbers) == len(set(numbers)), "Stack changed")
+    previous = None
     for pr, expected in zip(opened, (lower, upper)):
         require((str(pr["number"]), pr["head"]["ref"], pr["head"]["sha"]) == expected
-                and (pr["base"]["ref"], pr["base"]["sha"]) == (branch, base),
+                and matches_parent(repo, pr, branch, base, previous),
                 "Reviewed PRs no longer match the bottom of the stack")
+        previous = base
         _, branch, base = expected
     return stack
 
@@ -2052,9 +2514,9 @@ def submit(number, head, base, repo, target, record):
         if expected:
             prefix = opened[:len(expected["steps"])]
             require([[str(row["number"]), row["head"]["sha"]] for row in prefix] == expected["steps"]
-                    and all((child["base"]["sha"], child["base"]["ref"]) ==
-                            (parent["head"]["sha"], parent["head"]["ref"])
-                            for parent, child in zip(prefix, prefix[1:])), "The checked chain changed")
+                    and all(matches_parent(repo, child, parent["head"]["ref"], parent["head"]["sha"],
+                                           base if i == 0 else prefix[i-1]["head"]["sha"])
+                            for i, (parent, child) in enumerate(zip(prefix, prefix[1:]))), "The checked chain changed")
         latest = api(path)
         require(latest["base"]["ref"] == pr["base"]["ref"] and latest["base"]["sha"] == base
                 and latest["head"]["sha"] == head and not latest["draft"]
@@ -2161,11 +2623,12 @@ def link(numbers, *, checked=None):
     if checked is not None:
         project, parent, revision, members = checked
         require(repo == project and len(members) == len(pulls), "Stack destination changed")
+        previous = None
         for pr, (name, _, head) in zip(pulls, members):
-            require(not pr["draft"] and (pr["base"]["ref"], pr["base"]["sha"]) == (parent, revision)
+            require(not pr["draft"] and matches_parent(repo, pr, parent, revision, previous)
                     and (pr["head"]["ref"], pr["head"]["sha"]) == (name, head),
                     "Checked stack changed before linking")
-            parent, revision = name, head
+            previous, parent, revision = revision, name, head
     branches = [expected[0][1], *(p[2] for p in expected)]
     require(len(set(branches)) == len(branches) and branches[:-1] == [p[1] for p in expected],
             "Each PR must target its predecessor's branch")
@@ -2344,10 +2807,11 @@ def native_members(repo, url, stack, branch, base, steps, previous):
         require(info["number"] == stack and info["open"] and info["base"]["ref"] == branch
                 and len(opened) >= len(steps), "Stack changed or still updating")
     members = []
+    prior = None
     for pr, (number, old, _, _), seen in zip(opened, steps, previous):
         name, head = pr["head"]["ref"], pr["head"]["sha"]
-        require(str(pr["number"]) == number and (pr["base"]["ref"], pr["base"]["sha"])
-                == (branch, base), "Stack order or parent changed")
+        require(str(pr["number"]) == number and matches_parent(repo, pr, branch, base, prior),
+                "Stack order or parent changed")
         if seen:
             require(name == seen[0], "Reviewed branch changed")
         else:
@@ -2360,7 +2824,7 @@ def native_members(repo, url, stack, branch, base, steps, previous):
         actual, checks = pull(number, head, branch, expected_checks=bool(seen and seen[1]))
         require(actual == name, "Branch changed")
         members.append([name, checks, head])
-        branch, base = name, head
+        prior, branch, base = base, name, head
     require(len(members) == len(steps) == len({row[0] for row in members}), "Repeated branch")
     return members
 

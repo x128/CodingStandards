@@ -1,5 +1,5 @@
 """Protocol tests with local substitutes for GitHub and the expensive verification."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from pathlib import Path
 import tempfile
 import unittest
@@ -69,6 +69,8 @@ class ModuleCheck(unittest.TestCase):
             report.write_text("pass")
             def unpack(head, dest):
                 stack.shutil.copytree(folder, dest, dirs_exist_ok=True)
+                if head == "base":
+                    return
                 (dest / module).write_text("updated")
             def paths(*args):
                 return module if args[-1] == "first" else "templates/review/lib/worker.sh"
@@ -109,6 +111,8 @@ class ModuleCheck(unittest.TestCase):
             replacement = ""
             def unpack(head, dest):
                 stack.shutil.copytree(folder, dest, dirs_exist_ok=True)
+                if head == "base":
+                    return
                 (dest / script).write_text(replacement)
                 if head >= 1:
                     (dest / paths[1]).write_text("import unittest\nimport test_second\n"
@@ -156,6 +160,7 @@ class IntegrationScope(unittest.TestCase):
                 return str(root) if "--git-common-dir" in args else ""
             for name, value in dict(ROOT=root, output=output, rev=lambda x: x, tree=lambda x: x,
                                     integration_runtime=lambda: [True, "test"],
+                                    checkout=lambda folder, name, revision: nullcontext(Path(stack.__file__).resolve().parents[1]),
                                     checkout_stamp=lambda path: (), unpack=lambda *_: None).items():
                 context.enter_context(patch.object(stack, name, value))
             run = context.enter_context(patch.object(stack.subprocess, "run"))
@@ -169,6 +174,7 @@ class IntegrationScope(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             stack.gate("tip", report)
             self.assertEqual(run.call_count, 3)
+            self.assertEqual([c.kwargs["cwd"] == root for c in run.call_args_list], [False, False, True])
             self.assertEqual(len({str(c.args[0][c.args[0].index("--fault-cache")+1])
                                   for c in run.call_args_list}), 3)
 
@@ -482,6 +488,7 @@ class Chain(unittest.TestCase):
         for name, value in dict(output=self.output, rev=lambda _: "initial", tip=lambda *_: self.base,
                                 native_stack=lambda *_: 44, native_members=self.members,
                                 verify=self.verify, gate=self.check_gate, checkout=self.checkout,
+                                unpack=lambda head, folder: self.assertEqual(head, "initial"),
                                 land=self.land, close_late=self.close, confirmed_squash=self.confirm,
                                 tree=lambda h: h[-1], retargeted=lambda *a: "updated" + a[1],
                                 chain_receipts=lambda *_: None).items():

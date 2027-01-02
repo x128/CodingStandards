@@ -61,7 +61,7 @@
   },
   "after_merge": {
     "tools/stack.py": {
-      "sha256": "e2084b7825053aab99af1127f9e74a1c76f83c26b1f4a12dbb06770c955e6d44",
+      "sha256": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
       "commands": {
         "templates/review/lib/standards-issue.sh": "Only close_late invokes it on the merged checkout."
       }
@@ -83,7 +83,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "0f17db60665929ceeae21ed15acbda6e90034d9a4873bb4d55f1ca7121ff5c3e",
+  "readers": "0162625a11f5a2cd215fc95540b2d9f56eb998766ba50b2ba9bf1653922835d0",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
@@ -113,7 +113,7 @@
     "tools/public.py": "5cd4cc2dff7dd5f5bcd582560b2372eed625d5276e1d1a176901c70051ef4699",
     "tools/requirements-page.py": "548680c43048dc90775ba3a7c8494bca1e2ef534a5bf89a80e640306dc5315ad",
     "tools/selftest_context.py": "0a85911149ab0f6f809ae7bc28700fd82db1bf1290df5cf9c2e68c351de80e24",
-    "tools/stack.py": "e2084b7825053aab99af1127f9e74a1c76f83c26b1f4a12dbb06770c955e6d44",
+    "tools/stack.py": "77816dcb6bb0e229ed6f43ed06297fe00d4f2fde95df9aec3885f4462145a55c",
     "tools/test_alternate_settings.py": "1b517c1483eff04f528bc917e2adf002e75ae35cc81b170fefd38bd3f38bc9f8",
     "tools/test_check_reach.py": "5bffa62989a14664c3110a334796b57aa8e9e5755aecc8b697d7272aaa14e8de",
     "tools/test_command_references.py": "98e8883ab7e5c93b114b1baf647820afafc669080647378a617084464c884581",
@@ -121,7 +121,7 @@
     "tools/test_extent.py": "04f1efc410ca52bf2e0d9a0f3c8fa466ba9749def74e2343eac772ef468aa11a",
     "tools/test_fault_progress.py": "85f03d9b4551f4153cc2c87696357f1ae17f9213b744ce98c55e4e2f8e232301",
     "tools/test_history.py": "f0572f7e81437b98c8f7faab2c68ab49df9837c2fef69c3b6299c5fba2621428",
-    "tools/test_integration_gate.py": "4f8054644b2b6f1b57988e79dfb07e72231694760f713519f9f4480340bc0cee",
+    "tools/test_integration_gate.py": "e4acb71d89cdfc17a4036b2cf04dcd11cb0daec5a3411abe8e051d4a51fbaa61",
     "tools/test_observe_scope.py": "83ccae598915634d009667ed885b23c31630051763e4972a6285e788cebf4820",
     "tools/test_predecessor.py": "b280b5fce05712eafb208cab973707f198888edac900304f745934f870991dc4",
     "tools/test_ready_tasks.py": "d83f4254d7e970d87a2b125d4a727426080e7133d02b04b2094424cef0c59b1e",
@@ -129,13 +129,13 @@
     "tools/test_selftest_inputs.py": "b80224b7e2ff88df6e9ad9a1e3d722a0d1bffb82e71c729262c4102b70d1aef5",
     "tools/test_selftest_schedule.py": "3b80ab2f6d62e335960282afbd210e7a2bf1066860f7c5994b9b6fc2964553eb",
     "tools/test_skill_cache.py": "36e0b34149965782c3f10a02d5aba58415abc2e81d457aa5eff7173e6db88671",
-    "tools/test_stack_chain.py": "fba0de75c9498e98ce50b16d558be93190f20d0547d22f1120ee22ecadbae7ac",
+    "tools/test_stack_chain.py": "d09f497f8832328f2e151c968723bf797e17c6b3089e86a6672f1fc808da837f",
     "tools/test_worker_turns.py": "2f42123596f003d6ed75d3c665572efbfb1555099d8b634478f247c2eea1ce08",
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "0f17db60665929ceeae21ed15acbda6e90034d9a4873bb4d55f1ca7121ff5c3e",
+  "independent_data": "0162625a11f5a2cd215fc95540b2d9f56eb998766ba50b2ba9bf1653922835d0",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -159,5 +159,16 @@
     "tools/test-flaky-owner.sh": "165d18d4e97ce96a0310696d59a1d113042e75ec8bc06c9bfc64dcd4f20fc27b",
     "tools/test-qa-proof.sh": "47c5dcdba6bd8a6f2b0640364bad1e74e95e1f61fa164a5c374d6eef12a61949",
     "tools/test-joint-decisions.sh": "9ff126819519aea669ac47c0a7e78ba6e82c633fc2b486ec9df91bb49ea4222c"
+  },
+  "workflow_scenarios": {
+    "templates/review/lib/batch.sh": {
+      "callers": "4082fec8040ce309aae259dee33c42c67050f39c213ee257ca683b5c5dfc37cc",
+      "ways": [
+        "stops: joint failures"
+      ]
+    }
+  },
+  "launch_reviews": {
+    "templates/review/lib/batch.sh": "858d18eae2745b6cf395bd440da861cf6b616f555efede89cdfee0162bd0f60d"
   }
 }
