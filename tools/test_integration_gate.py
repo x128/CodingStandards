@@ -1816,7 +1816,7 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, indirect=False, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1832,6 +1832,23 @@ if __name__ != "__main__":
         with open(os.environ["LOG"], "a") as stream:
             print("intermediate", name, file=stream)
         return ["broken routing"] if "broken routing" in (Path(root)/"templates/review/lib/batch.sh").read_text() else []
+""")
+            if indirect:
+                out.write("""
+if __name__ != "__main__":
+    class World:
+        def route(self):
+            self.step("batch.sh")
+    def helper(world):
+        world.route()
+    def second_caller(world):
+        helper(world)
+    WAYS = dict(WAYS, extra=second_caller)
+    previous_trial = try_way
+    def try_way(root, folder, name):
+        if name == "extra":
+            return ["indirect routing failure"]
+        return previous_trial(root, folder, name)
 """)
         manifest = tools / "project-inputs.json"
         spec = json.loads(manifest.read_text())
@@ -1960,6 +1977,21 @@ if __name__ != "__main__":
         with self.assertRaisesRegex(SystemExit, "broken intermediate"):
             stack.check_workflow(self.repo, checks, self.repo, {"changed"})
         checks["prove"].assert_called_once_with(str(self.repo), {"a": affected}, clean_ways={"changed"})
+
+    def test_unlisted_indirect_caller_stops_the_stack(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(indirect=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
+            with self.assertRaisesRegex(SystemExit, "indirect routing failure"):
+                stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*2)
+
+    def test_no_known_call_cannot_authorize_sharing(self):
+        import stack
+        def dynamic(world):
+            world.step(world.selected)
+        checks = dict(WAYS={"unknown": dynamic}, SOURCE_PROBES=set())
+        self.assertFalse(stack.command_scenarios(checks, "unknown.sh"))
 
     def test_scoped_workflow_catches_a_failure_before_the_tip(self):
         import stack

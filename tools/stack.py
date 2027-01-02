@@ -14,6 +14,7 @@ import re
 import shutil
 import stat
 import time
+import types
 from pathlib import Path
 import subprocess
 import sys
@@ -987,6 +988,50 @@ def section_batches(batches, sections):
     return result
 
 
+def scenario_commands(entry):
+    """Follow literals through the reviewed driver's helpers without running them."""
+    found = set()
+    seen = set()
+
+    def visit(value):
+        if id(value) in seen:
+            return
+        seen.add(id(value))
+        if isinstance(value, types.FunctionType):
+            visit(value.__code__)
+            for cell in value.__closure__ or ():
+                visit(cell.cell_contents)
+        elif isinstance(value, types.CodeType):
+            for item in value.co_consts:
+                visit(item)
+            for name in value.co_names:
+                visit(namespace.get(name))
+                visit(methods.get(name))
+        elif isinstance(value, str):
+            found.update(re.findall(r"[\w-]+[.]sh\b", value))
+        elif isinstance(value, tuple):
+            for item in value:
+                visit(item)
+
+    namespace = entry.__globals__
+    methods = vars(namespace.get("World", object))
+    visit(entry)
+    return found
+
+
+def command_scenarios(checks, name):
+    """Add evidence to a reviewed scope. Absence of a literal never grants sharing."""
+    command = Path(name).name
+    scenarios = {key for key, entry in checks["WAYS"].items()
+                 if key not in checks["SOURCE_PROBES"] and command in scenario_commands(entry)}
+    if not scenarios:
+        return set()
+    faults = checks["load"](str(ROOT / "tools/faults.py"), "workflow_faults").FAULTS
+    scenarios.update(item[0] for item in faults.values() if item[1] == command
+                     and item[0] not in checks["SOURCE_PROBES"])
+    return scenarios
+
+
 def workflow_scope(start, parent, child, paths, checks, compare):
     """Only the original checker can say which project scenarios run a command."""
     manifest = "tools/project-inputs.json"
@@ -1008,6 +1053,10 @@ def workflow_scope(start, parent, child, paths, checks, compare):
             selected = scope[name]["ways"]
             if not isinstance(selected, list) or not selected:
                 return None
+            observed = command_scenarios(checks, name)
+            if not observed:
+                return None
+            ways.update(observed)
             ways.update(selected)
         if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
             return None
