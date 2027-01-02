@@ -1987,7 +1987,7 @@ if __name__ != "__main__":
         self.assert_scoped_steps_separate(repeat=True)
 
     def assert_fixture_suffix(self, *, stale=False, policy=False, repeated=False,
-                              script='templates/review/lib/publish.sh', dynamic=False):
+                              script='templates/review/lib/publish.sh', dynamic=False, companion=None, through_merge=False):
         import integration_gate as gate
         import stack
         from unittest.mock import patch
@@ -1998,6 +1998,10 @@ if __name__ != "__main__":
                 "    def test_command(self):\n"
                 "        script = next(Path('../templates/review/lib').glob('pub*sh'))\n"
                 "        self.assertNotIn('# response handling', script.read_text())\n")
+        if companion:
+            companion_path = self.repo / "tools/test_response.py"
+            if companion != "added":
+                companion_path.write_text("import unittest\n")
         independent = self.integration_heads(2)
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "fixture-change")
@@ -2006,6 +2010,13 @@ if __name__ != "__main__":
         for name in (script, "tools/stand-ins/gh"):
             with (self.repo / name).open("a") as out:
                 out.write("# response handling\n")
+        if companion:
+            if companion == "removed":
+                companion_path.unlink()
+            else:
+                companion_path.write_text(
+                    "import unittest\nclass Response(unittest.TestCase):\n"
+                    f"    def test_response(self): self.assertTrue({companion != 'broken'})\n")
         for group in ("shell_readers", "fixed_paths"):
             if script in spec[group]:
                 spec[group][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
@@ -2030,11 +2041,31 @@ if __name__ != "__main__":
             else:
                 self.git("cherry-pick", step)
             heads.append(self.git("rev-parse", "HEAD"))
-        self.git("checkout", "-q", "--detach", base)
+        self.git("checkout", "-q", "main")
+        if through_merge:
+            self.land_chain(True, heads)
+            rows = self.log.read_text().splitlines()
+            self.assertEqual(rows.count("closed"), 3)
+            self.assertEqual(rows.count("gate"), 2)
+            return
         with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env):
             plan = stack.integration_ranges(base, heads, [self.result]*3)
-        expected = [range(i, i+1) for i in range(3)] if stale or policy or repeated else [range(1), range(1, 3)]
+        expected = [range(i, i+1) for i in range(3)] if stale or policy or repeated or companion == "removed" else [range(1), range(1, 3)]
         self.assertEqual(plan, expected)
+
+    def test_fixture_with_own_test_through_merge(self):
+        self.assert_fixture_suffix(companion="edited", through_merge=True)
+
+    def test_fixture_with_new_local_test(self):
+        self.assert_fixture_suffix(companion="added")
+
+    def test_removed_test_after_fixture_keeps_boundaries(self):
+        self.assert_fixture_suffix(companion="removed")
+
+    def test_fixture_with_broken_local_test(self):
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.assert_fixture_suffix(companion="broken")
+        self.assertIn("test_response", failure.exception.cmd)
 
     def test_replan_preserves_earlier_dynamic_test(self):
         with self.assertRaises(subprocess.CalledProcessError) as failure:

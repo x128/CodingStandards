@@ -1016,10 +1016,14 @@ def workflow_scope(start, parent, child, paths, checks, compare):
         return None
 
 
-def reviewed_workflow_inputs(start, parent, child, paths, compare):
+def reviewed_workflow_inputs(start, parent, child, paths, compare, modules=()):
     """Reuse the original reader policy after checking each changed executable."""
     manifest = "tools/project-inputs.json"
-    commands = paths - {manifest}
+    # Local tests are checked on each checkout, including the isolated
+    # one. They may accompany a command only if both inventories keep
+    # them out of the project and the original checker recognizes them.
+    local = set(modules)
+    commands = paths - {manifest} - local
     if (manifest not in paths or not commands or not all(
             re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)|tools/stand-ins/[\w.-]+", name)
             for name in commands)):
@@ -1032,6 +1036,12 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare):
         new = json.loads((child / manifest).read_text())
         if old != baseline or "standalone" in old:
             return False
+        for name in local:
+            before, after = parent / name, child / name
+            if (not compare["local_test"](after) or before.is_symlink()
+                    or (before.exists() and (not compare["local_test"](before)
+                        or before.stat().st_mode != after.stat().st_mode))):
+                return False
         for name in commands | {manifest}:
             left, right = parent / name, child / name
             if (left.is_symlink() or right.is_symlink() or not left.is_file()
@@ -1060,7 +1070,8 @@ def reviewed_workflow_inputs(start, parent, child, paths, compare):
         if original is None or (parent != start and audit(parent) != original) or audit(child) != original:
             return False
         linked = compare["project_test_inputs"]
-        if linked(parent) != linked(child):
+        original_tests = linked(parent)
+        if original_tests & local or original_tests != linked(child):
             return False
         return True
     except (OSError, KeyError, TypeError, ValueError, AttributeError):
@@ -1426,7 +1437,7 @@ def integration_ranges(base, heads, snapshots, start=None, inherited=(), changed
                         # The changed command and its double keep their own full
                         # gate. Only the remaining members use the new checkout.
                         workflow = (not linked[index] and not linked[index+1]
-                                    and reviewed_workflow_inputs(start, parent, child, paths, compare))
+                                    and reviewed_workflow_inputs(start, parent, child, paths, compare, modules))
                         if not (per_step or replan or workflow) and any(changes_gate(name, parent, child, audit_reader)
                                                 for name in scripts if name.startswith("tools/")):
                             separate_remaining = True
