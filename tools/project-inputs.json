@@ -200,7 +200,8 @@
     "templates/review/lib/simulators.py": "b5b1e9048f992601002b864204e3f0c514ffd9a593d57fc0d27d48ec9bbe1d61",
     "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
     "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97",
-    "templates/review/lib/shared_build.py": "0a22300bd2975b3c2d208ca1fadf735f4cf9e2fab3684a522347c9c25155d0ba"
+    "templates/review/lib/shared_build.py": "0a22300bd2975b3c2d208ca1fadf735f4cf9e2fab3684a522347c9c25155d0ba",
+    "tools/test_shared_publication.py": "db97c91d51104c7e19110cba84b3cc5ad3e5772a7bcb8407939a9c789eccb44b"
   },
   "independent_data": "451fbfeefe6e9ffd2c4b439f435aff57497eb478fca6eb1805dfd14f0df168dd",
   "shell_readers": {
