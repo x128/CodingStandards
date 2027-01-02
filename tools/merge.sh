@@ -76,7 +76,7 @@ git diff --quiet "$base" -- tools .claude \
 git merge-base --is-ancestor "$base" "$head" \
   || stop "NOT MERGED — the base branch moved: take it into the branch, then run this again"
 [ -f "$(cd "$(git rev-parse --git-common-dir)" && pwd)/unseen/$(git rev-parse "$head^{tree}")" ] \
-  || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <issue.md>"
+  || stop "NOT MERGED — this change has not passed tools/evals/unseen.py <name>.public.json (see --help for authorized private checks)"
 mkdir "$work/change" "$work/base" && PYTHONPATH=tools python3 -B - "$head" "$base" "$work" <<'PYTHON' || stop "NOT MERGED — the change was not copied"
 from pathlib import Path
 import sys

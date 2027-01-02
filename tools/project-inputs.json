@@ -83,7 +83,7 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "d972b9a371ff6efefabb23fb1e42c3688bec66f537c59cdadadf6ec305714b74",
+  "readers": "ecd84f2a6e3beb895534230a553c58c4681d2706f21c2bcbfbb70c13cd727dab",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c6c52c739826e904f2b79849db23984ee0476b905e823f0e48b385ba9bd4f332",
@@ -92,7 +92,7 @@
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
     "templates/review/lib/common.sh": "5c04b93fb280de9b587ce265b6c4f4b17ba74b832a4cd5098336251ece98933c",
     "templates/review/lib/device.sh": "198ca470000cc49379dc562766635c4bad4e2efede92cba1ea1028b1b287d055",
-    "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
+    "templates/review/lib/overfit.py": "49bda94e302a8a52b0c11722f245399032eea53fc3aaf64dcb6c77e91cef446e",
     "templates/review/lib/permissions.py": "af87d415ef4ee6f3986c593d042d53d919e58de528289fc45fbc767186a27cb6",
     "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
     "templates/review/lib/providers.py": "ca4e4e1a75fb4f659396a1eeb03ca08cbae12c90b7238b9792f9231a80e81270",
@@ -134,7 +134,7 @@
     "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba"
   },
-  "independent_data": "d972b9a371ff6efefabb23fb1e42c3688bec66f537c59cdadadf6ec305714b74",
+  "independent_data": "ecd84f2a6e3beb895534230a553c58c4681d2706f21c2bcbfbb70c13cd727dab",
   "shell_readers": {
     "tools/acts.sh": "38f88f2ae0f3201628888feafc6c053a79982bf716d9fa380d1292c314a65fb7",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
@@ -161,13 +161,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "37020f83e1b2ee460f038c7122e55cbd5d5d36490470bac718f81024a3476f68",
+      "callers": "1ceb6e62c671f850bf13706092648ca05170b6ff907e481db94febd860944105",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "9885b6ed2c509e34967ead1d406245685285cad32a7ecdac2b5eaf3ec17cefbc"
+    "templates/review/lib/batch.sh": "63e860fd7d6b876d2e54b756be56daa95a8670dcf1e4d9a5a933303fdcefb7ed"
   }
 }

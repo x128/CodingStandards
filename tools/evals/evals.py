@@ -40,7 +40,7 @@ trial by a model that is not told which standards it ran on. A trial that ran ou
 it showed that is tried once more with twice as many. A case that most trials could not show is
 named UNFIT where its place lacks what it rests on. A second turn limit stops the comparison
 without recording a grade. Exit 0: every case right in
-every trial (with --record, in most); 1 otherwise.
+every trial (with --record, in most); 75 on confirmed quota exhaustion, 1 otherwise.
 """
 import argparse
 import hashlib
@@ -164,7 +164,7 @@ def codex_trial(case, place, say, model, transcript, spending):
     try:
         items, usage = codex_eval.run(say, place, model)
     except (codex_eval.Incomplete, providers.Quota) as error:
-        overfit.no_verdict(str(error))
+        overfit.no_verdict(error)
     parts = list(codex_eval.parts(items, transcript=True))
     event = {"type": "assistant", "provider": "codex", "message": {"content": parts,
              "usage": usage}}
@@ -180,7 +180,7 @@ def codex_trial(case, place, say, model, transcript, spending):
                 if verdict is not None:
                     return verdict, used
     except (codex_eval.Incomplete, providers.Quota) as error:
-        overfit.no_verdict(str(error))
+        overfit.no_verdict(error)
     return "no_skill" in case["expect"], used
 
 
@@ -304,8 +304,7 @@ def one_trial(case, template, model, transcript, seats, spending):
                   + use.get("output_tokens", 0) for use in tokens.values())
         spending.used += new
         if quota:
-            overfit.no_verdict("Claude quota reached. Keep records and restart both arms "
-                               "with --provider codex if available.")
+            overfit.no_verdict(providers.Quota("Claude quota reached. Keep records. Restart both arms."))
         if not answered or failed:
             return None, new
         if limited and process.returncode in (0, 1):
@@ -474,11 +473,13 @@ def main():
                         for number in range(len(trials) + 1, 4):
                             start(case, asked.standards, number)
                 spent += finish()
-    except overfit.NoVerdict:
+    except overfit.NoVerdict as error:
         if not asked.show:
             saved = pathlib.Path(tempfile.mkdtemp(prefix="incomplete-evals-")) / "transcripts"
             show = pathlib.Path(shutil.move(show, saved))
         print(f"Incomplete trial records: {show}", file=sys.stderr)
+        if error.quota:
+            error.code = 75
         raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
