@@ -323,7 +323,7 @@ class LaunchFailures:
                 self.completed.append((name.decode(errors="replace"), state.decode(), failed))
 
 
-def start_xctest(args, resources):
+def start_xctest(args, resources, launch):
     """Two opens of one FIFO preserve write order and distinguish stdout from stderr."""
     with tempfile.TemporaryDirectory() as directory:
         path = os.path.join(directory, "output")
@@ -348,7 +348,7 @@ def start_xctest(args, resources):
                 return False
             return True
 
-    child = subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
+    child = launch(stdout, stderr)
     if sys.platform != "darwin":
         stdout.close()
     stderr.close()
@@ -438,21 +438,45 @@ def run_command(device, args, resources):
             pass
 
     def timeout(reason, seconds):
+        # The final wait can cross both a handoff and a deadline.
+        if verify:
+            try:
+                verify()
+            except command_lease.Lost as error:
+                return lost(error)
         diagnostic(f"{reason} after {seconds:g}s")
         return 124
 
-    def unavailable(target, cases):
-        reason = launches.reason()
+    marker = os.environ.get("E2E_LAUNCH_FAILURE")
+    launches = LaunchFailures(bool(marker))
+    events = None
+
+    def unavailable(target, cases, reason=None):
+        reason = reason or launches.reason()
         diagnostic(reason, target)
-        marker = os.environ.get("E2E_LAUNCH_FAILURE")
         if marker:
             try:
                 save_interruption(marker, target, reason, cases)
+            except FileExistsError:
+                pass  # The first interruption is authoritative.
             except OSError as error:
-                diagnostic(f"could not save launch failure: {error}")
+                diagnostic(f"could not save interruption: {error}")
         return 75
 
-    def finish(result):
+    def lost(error):
+        # The harness may swallow the exit code and leave a passing report.
+        # Publish only after the finally block has stopped our command group.
+        cases = events.results if events else launches.completed
+        resources.callback(unavailable, device, cases, str(error))
+        return 75
+
+    def finish():
+        if verify:
+            try:
+                verify()
+            except command_lease.Lost as error:
+                return lost(error)
+        result = child.wait()
         if events and events.poll(final=True):
             return unavailable(target_hint or device, events.results)
         if runner:
@@ -471,33 +495,57 @@ def run_command(device, args, resources):
         nonlocal cancelled
         if sig != signal.SIGALRM:
             cancelled = sig
+        if forwarding and sig == signal.SIGALRM and verify:
+            # Even a full pipe must not keep the previous owner's child alive.
+            verify()
+            remaining = write_deadline - time.monotonic()
+            if remaining > 0:
+                signal.setitimer(signal.ITIMER_REAL, min(.1, remaining))
+                return
         if forwarding:
             raise TimeoutError("output interrupted")
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, stop)
 
-    events = None
-    if tests and not android:
-        from xctest_events import attach
+    import command_lease
+    try:
+        verify = command_lease.guard(device, args, resources)
+    except (command_lease.Lost, OSError, ValueError, TypeError) as error:
+        return lost(error)
 
-        args = list(args)
-        events = attach(args, resources, LaunchFailures)
-        child, lost_stdout = start_xctest(args, resources)
-    else:
-        errors = subprocess.PIPE
-        child = subprocess.Popen(args, start_new_session=True,
-                                 stdout=subprocess.PIPE if tests else None,
-                                 stderr=errors if tests else None)
-        for pipe in (child.stdout, child.stderr):
-            if pipe is not None:
-                resources.enter_context(pipe)
+    def launch(stdout, stderr):
+        # Ownership may have changed during checkout lookup, event setup or FIFO creation.
+        if verify:
+            verify()
+        return subprocess.Popen(args, start_new_session=True, stdout=stdout, stderr=stderr)
 
     try:
+        if tests and not android:
+            from xctest_events import attach
+
+            args = list(args)
+            events = attach(args, resources, LaunchFailures)
+            child, lost_stdout = start_xctest(args, resources, launch)
+        else:
+            child = launch(subprocess.PIPE if tests else None, subprocess.PIPE if tests else None)
+            for pipe in (child.stdout, child.stderr):
+                if pipe is not None:
+                    resources.enter_context(pipe)
+    except command_lease.Lost as error:
+        return lost(error)
+
+    try:
+        # A managed command can leave workers behind after its leader exits.
+        # Keep the group ID reserved through the last ownership check in finish.
+        try:
+            exited = command_lease.exit_notice(child.pid, resources) if verify else None
+        except (OSError, command_lease.Lost) as error:
+            return lost(error)
+        ended = False
         until = time.monotonic() + limit
         active = defaultdict(list)
         case_limit = seconds("DEVICE_CASE_TIMEOUT", 1800) if tests else None
-        launches = LaunchFailures(bool(os.environ.get("E2E_LAUNCH_FAILURE")))
         requested = selected_device(args) if tests and not android else None
         candidates = requested if requested and requested.startswith("iOS candidates: ") else None
         target_hint = None if candidates else requested or device
@@ -510,20 +558,30 @@ def run_command(device, args, resources):
                 for pipe in (child.stdout, child.stderr):
                     if pipe is not None:
                         stream.register(pipe, selectors.EVENT_READ)
+            # Busy output should not cause a filesystem lookup for every chunk.
+            next_check = 0
             while not cancelled:
+                if verify and time.monotonic() >= next_check:
+                    try:
+                        verify()
+                        next_check = time.monotonic() + .1
+                    except command_lease.Lost as error:
+                        return lost(error)
                 if events and events.poll():
                     return unavailable(target_hint or device, events.results)
                 if stream.get_map():
-                    ready = stream.select(.1)
-                    if not ready and child.poll() is not None:
+                    ready = stream.select(max(0, next_check - time.monotonic()) if verify else .1)
+                    if not ready:
+                        ended = exited() if exited else child.poll() is not None
+                    if not ready and ended:
                         # The runner can write and exit between select and poll.
                         ready = stream.select(0)
                         if not ready and (android or not any(final_result.search(f) for f in fragments.values())):
-                            return finish(child.returncode)
+                            return finish()
                     chunks = [(key, os.read(key.fd, 65536)) for key, _ in ready]
                     deadline = min(t[0] for t in active.values()) + case_limit if active else until
                     if not android and tests and not ready and (
-                            child.returncode is not None or time.monotonic() >= min(last_output + .5, deadline)):
+                            ended or time.monotonic() >= min(last_output + .5, deadline)):
                         chunks = [(key, None) for key in stream.get_map().values()
                                   if final_result.search(fragments[key.fd])]
                     for key, data in chunks:
@@ -542,11 +600,14 @@ def run_command(device, args, resources):
                                 last_output = time.monotonic()
                                 output = sys.stdout if key.fileobj is child.stdout else sys.stderr
                                 try:
+                                    write_deadline = time.monotonic() + limit
                                     forwarding = True
-                                    signal.setitimer(signal.ITIMER_REAL, limit)
+                                    signal.setitimer(signal.ITIMER_REAL, min(.1, limit) if verify else limit)
                                     pending = memoryview(data)
                                     while pending:
                                         pending = pending[os.write(output.fileno(), pending):]
+                                except command_lease.Lost as error:
+                                    return lost(error)
                                 except TimeoutError:
                                     if cancelled:
                                         return 128 + cancelled
@@ -594,12 +655,16 @@ def run_command(device, args, resources):
                                             del active[name]
                                     until = (last_output if data is None else time.monotonic()) + limit
                                     phase = "between tests or after the last result"
+                elif exited:
+                    if exited(.1):
+                        return finish()
+                    next_check = 0
                 else:
                     try:
-                        result = child.wait(timeout=.1)
-                        return finish(result)
+                        child.wait(timeout=.1)
+                        return finish()
                     except subprocess.TimeoutExpired:
-                        pass
+                        next_check = 0
                 # Give a complete buffered outcome one drain before declaring it missing.
                 if (not draining and stream.get_map() and not android and tests and ready
                         and time.monotonic() >= deadline

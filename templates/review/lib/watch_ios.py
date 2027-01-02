@@ -42,11 +42,16 @@ def watch(parent, pid, base, device, timeout):
     managed = False
     incomplete = b""
     last_output = time.monotonic()
+    final_size = None
     with base.with_suffix(".log").open("rb") as stream:
         while os.getppid() == parent and parent != 1:
-            # The parent removes .go after wait. Drain final output before returning.
-            finished = not running.exists()
-            data = stream.read(65536)
+            # A surviving writer can keep appending after the launcher exits.
+            # Drain the final snapshot, including its unterminated last line.
+            if final_size is None and not running.exists():
+                final_size = os.fstat(stream.fileno()).st_size
+            finished = final_size is not None
+            remaining = max(0, final_size - stream.tell()) if finished else 65536
+            data = stream.read(min(65536, remaining))
             lines = (incomplete + data).split(b"\n")
             incomplete = lines.pop()[-4096:]
             if data:

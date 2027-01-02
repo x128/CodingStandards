@@ -43,7 +43,8 @@
 # says that its device or a tool was not there. The platform then runs once
 # more, after E2E_REPEAT_PAUSE seconds (15; the environment only), and a second
 # 75 is the environment's: its reports are not read, since nothing is known of
-# the code.
+# the code. A recorded interruption (lost reservation or repeated launch failures)
+# ends this attempt immediately, even when the harness ignores the command status.
 #
 # Android and iOS are held while their harness runs: one run of the tests on a
 # platform at a time, in every copy of every project of the user on this machine
@@ -417,7 +418,7 @@ HARNESS_PID=""
 
 IOS_RUN=""
 IOS_UDID=""
-unset E2E_IOS_UDID REVIEW_RUN_LEASE
+unset E2E_IOS_UDID REVIEW_RUN_LEASE E2E_REGISTER_WORKER E2E_ATTEMPT
 take_target() {
   local model="$1" runtime="$2" code target
   if [ -z "$model$runtime" ]; then
@@ -501,7 +502,8 @@ trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 # gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
 # 1, the group could not be recorded, and no harness ran.
 call_harness() {
-  local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
+  local platform="$1" directory="$2" watcher=""
+  local go="$RUN_DIR/e2e/$platform.go"
   local -x E2E_IOS_LOG_TOKEN="ios-timer-$$-$RANDOM-$RANDOM"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$RUN_DIR/e2e/$platform.launch-failure" "$go"
   set -m
@@ -515,13 +517,16 @@ call_harness() {
       E2E_TESTS="$(cat "$RUN_DIR/tests.$platform")" || exit 1
       export E2E_TESTS
     fi
-    if [ "$platform" = ios ]; then
-      if [ -n "$IOS_UDID" ]; then
-        python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
-        export E2E_IOS_UDID="$IOS_UDID"
-      elif type -P xcodebuild >/dev/null; then
-        export PATH="$LIB_DIR/ios-bin:$PATH"
-      fi
+    unset REVIEW_COMMAND_GATE REVIEW_COMMAND_RUN
+    export DEVICE_LOCK_DIR="$HOLD_PLACE" REVIEW_COMMAND_ROOT="$PROJECT_ROOT"
+    if [ "$platform" = ios ] && [ -n "$IOS_UDID" ]; then
+      python3 -B "$LIB_DIR/simulators.py" "$HOLD_PLACE" verify-run "$IOS_UDID" "${IOS_RUN##*/}" || exit 75
+      export E2E_IOS_UDID="$IOS_UDID" REVIEW_COMMAND_RUN="${IOS_RUN##*/}"
+    elif [ -n "$HELD" ]; then
+      export REVIEW_COMMAND_GATE="$$:$HOLD_PROCESS_START"
+    fi
+    if [ "$platform" = ios ] && [ -z "$IOS_UDID" ] && type -P xcodebuild >/dev/null; then
+      export PATH="$LIB_DIR/ios-bin:$PATH"
     fi
     export E2E_LAUNCH_FAILURE="$RUN_DIR/e2e/$platform.launch-failure"
     exec "$HARNESS" "$platform" "$directory"
@@ -801,7 +806,7 @@ else
           UNMADE="$(add_platform "$UNMADE")" || exit 1
           break
         }
-        if [ "$platform" = ios ] && [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
+        if [ -s "$RUN_DIR/e2e/$platform.launch-failure" ]; then
           exit_code=75
           interruption="$RUN_DIR/e2e/$platform.launch-failure"
           absent="$(head -1 "$interruption")"
