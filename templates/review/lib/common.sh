@@ -4698,7 +4698,23 @@ process_started() {
 
 # The record of the hold <lock>, as one line of JSON, or nothing when it has none that reads.
 hold_holder() {
-  jq -c 'select(type == "object")' "$1/holder" 2>/dev/null
+  python3 -S - "$1/holder" <<'PYTHON'
+import json
+import os
+import stat
+import sys
+
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(1)
+    with os.fdopen(fd) as source:
+        record = json.load(source)
+    if isinstance(record, dict):
+        print(json.dumps(record, separators=(",", ":"), allow_nan=False))
+except (OSError, ValueError):
+    sys.exit(1)
+PYTHON
 }
 
 # The registering shell keeps its own verified start time through renewal and release.
@@ -4794,7 +4810,7 @@ stop_held_group() {
 # the process group it recorded — unless another process has the group's number now — then
 # says so on stderr. One taker at a time, while it makes the folder <lock>.taking, and only
 # while the hold is still the one <holder> read; after a minute, retire abandoned attempts
-# unless a cleanup process still holds its lock. 1, it did not take the hold over.
+# unless a cleanup process still holds its lock. 1, no takeover; 2, broken guard storage.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
   local stopped="" whose late="" record="" pending=""
@@ -4817,11 +4833,10 @@ hold_take_over() {
       fi
     fi
   fi
-  if ! mkdir "$lock.taking" 2>/dev/null; then
-    [ -z "$(find "$lock.taking" -maxdepth 0 -mmin +1 2>/dev/null)" ] ||
-      python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" retire "$platform"
+  hold_guard "$lock.taking" || {
+    [ "$?" = 75 ] || return 2
     return 1
-  fi
+  }
   # A manual boot can publish its record without changing the holder.
   if [ -n "${5:-}" ] && { [ -e "$5" ] || [ -L "$5" ] ||
        jq -e '.watched | length > 0' <<<"$holder" >/dev/null; }; then
@@ -4862,12 +4877,17 @@ hold_take_over() {
       return 1
     fi
   fi
-  if [ "$(hold_holder "$lock")" != "$holder" ] ||
-     ! mv "$lock" "$aside" 2>/dev/null
+  if [ "$(hold_holder "$lock")" != "$holder" ]
   then
     if [ -n "$pending" ] && [ "$lock/holder" -ef "$pending" ]; then rm -f "$pending"; fi
     rmdir "$lock.taking"
     return 1
+  fi
+  if ! mv "$lock" "$aside" 2>/dev/null; then
+    rmdir "$lock.taking"
+    [ -d "$lock" ] && [ "$(hold_holder "$lock")" = "$holder" ] || return 1
+    HOLD_SAID="$platform: cannot move the reservation at $lock"
+    return 2
   fi
   rmdir "$lock.taking"
   if [ -n "$holder" ]; then
@@ -4877,7 +4897,7 @@ hold_take_over() {
     echo "── $platform: the hold at $lock names no holder and is over a minute old — taking over" >&2
   fi
   rm -rf "$aside"
-}
+} 8</dev/null
 
 # Publish complete tickets only. A gate uses a separate name so release cannot cancel it.
 ios_ticket() {
@@ -4905,6 +4925,127 @@ ios_ticket() {
   return 1
 }
 
+# A writable parent does not imply that another directory fits on the volume.
+hold_create() {
+  [ ! -d "$1" ] || return 75
+  python3 - "$1" <<'PYTHON'
+import os
+import sys
+try:
+    os.mkdir(sys.argv[1])
+except FileExistsError:
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+PYTHON
+}
+
+# On a suspicious path distinguish a damaged entry from a concurrent release.
+hold_path_invalid() {
+  python3 - "$1" "$2" <<'PYTHON'
+import os
+import stat
+import sys
+
+path, kind = sys.argv[1:]
+try:
+    mode = os.lstat(path).st_mode
+except FileNotFoundError:
+    sys.exit(1)
+except OSError:
+    sys.exit(0)
+if kind == "lock":
+    sys.exit(int(stat.S_ISDIR(mode) and os.access(path, os.X_OK)))
+sys.exit(int(stat.S_ISREG(mode) and os.access(path, os.R_OK)))
+PYTHON
+}
+
+hold_retire() {
+  local platform="${1##*/}"
+  platform="${platform%.lock.taking}"
+  python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" retire "$platform" || {
+    HOLD_SAID="$platform: cannot retire $1"
+    return 1
+  }
+  return 0
+}
+
+# Distinguish a live taker from an unusable guard, including a full volume.
+hold_guard() {
+  # The caller scopes descriptor 8 to its own invocation. The lock survives
+  # the helper until the shell finishes the transfer, even on an early return.
+  if hold_create "$1"; then
+    if ! exec 8<"$1"; then
+      [ -d "$1" ] || return 75
+      HOLD_SAID="$platform: cannot open $1"
+      return 1
+    fi
+    python3 - "$1" <<'PYTHON'
+import fcntl
+import os
+import sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if not os.path.samestat(os.fstat(8), os.lstat(sys.argv[1])):
+        sys.exit(75)
+except (FileNotFoundError, BlockingIOError):
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+PYTHON
+    return $?
+  elif [ "$?" = 75 ] && ! hold_path_invalid "$1" lock; then
+    hold_retire "$1" || return 1
+    return 75
+  fi
+  HOLD_SAID="$platform: cannot reserve $1"
+  return 1
+}
+
+# Validate stable records both on arrival and after a concurrent transfer.
+hold_check_record() {
+  local lock="$1" holder="$2"
+  if { [ -L "$lock/holder" ] || [ ! -f "$lock/holder" ] || [ ! -r "$lock/holder" ]; } &&
+     hold_path_invalid "$lock/holder" holder; then
+    HOLD_SAID="$platform: invalid reservation at $lock"
+    return 1
+  fi
+  if [ -f "$lock/holder" ] &&
+     { [ -s "$lock/holder" ] || [ -n "$(find "$lock/holder" -mmin +1 2>/dev/null)" ]; } &&
+     ! json_holds '(.until | type) == "number" and
+       (if .kind == "simulators" then (.token | type == "string" and length > 0)
+        else (.kind == "run" or .kind == "agent") and
+          (.root | type == "string" and length > 0) and
+          (.pid | type == "number" and . > 0 and . == floor) and
+          (.kind != "agent" or .until <= now or
+            (.session != null and
+             (.checkout | type == "array" and length == 3 and
+               (.[0] | type == "string" and length > 0) and
+               (.[1:] | all(.[]; type == "number" and . >= 0 and . == floor))))) and
+          (.session | . == null or (type == "string" and length > 0) or
+            (type == "array" and length == 2 and
+             (.[0] | type == "number" and . > 1 and . == floor) and
+             (.[1] | type == "string" and length > 0)))
+        end)' <<<"$holder" &&
+     [ -f "$lock/holder" ] && [ "$(hold_holder "$lock")" = "$holder" ]; then
+    HOLD_SAID="$platform: invalid reservation at $lock"
+    return 1
+  fi
+  return 0
+}
+
+# Charge probes as well as sleeps. Leave one immediate lookup at the deadline.
+hold_wait_tick() {
+  if [ $((SECONDS - $1)) -lt "$2" ]; then sleep 1 || return 1; fi
+  HOLD_WAITED=$((SECONDS - $1))
+  if [ "$HOLD_WAITED" -gt "$2" ]; then
+    HOLD_WAITED=$2
+    HOLD_SAID="$3: wait expired during acquisition"
+    return 75
+  fi
+  return 0
+}
+
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
 # waiting while another holds it, up to <wait> seconds, and naming the holder on change and every
 # minute. 0, held; 75, still held by another after the wait; 1, the hold cannot be made at all.
@@ -4913,7 +5054,7 @@ ios_ticket() {
 # HOLD_WAITED is how many seconds it waited.
 hold_take() {
   local platform="$1" who="$2" kind="$3" lease="$4" wait="$5"
-  local lock="$HOLD_PLACE/$1.lock" waited=0 holder held_by now announced=""
+  local lock="$HOLD_PLACE/$1.lock" started=$SECONDS holder held_by now announced=""
   HOLD_SAID=""
   HOLD_WAITED=0
   HOLD_ACQUIRED=no
@@ -4945,9 +5086,9 @@ hold_take() {
     fi
     if [ "$queued" = yes ]; then
       HOLD_SAID="ios: waiting for an earlier request"
-      [ "$waited" -lt "$wait" ] || return 75
-      [ "$waited" -ne 0 ] || echo "$HOLD_SAID" >&2
-    elif [ -z "$queued" ] && mkdir "$lock" 2>/dev/null; then
+      [ "$HOLD_WAITED" -lt "$wait" ] || return 75
+      [ "$HOLD_WAITED" -ne 0 ] || echo "$HOLD_SAID" >&2
+    elif [ -z "$queued" ] && hold_create "$lock"; then
       if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
         rmdir "$lock" 2>/dev/null
         HOLD_SAID="$platform: the waiting checkout changed"
@@ -4959,8 +5100,22 @@ hold_take() {
         --argjson until "$((now + lease))" \
         '{pid: $pid, pid_started: $started, root: $root, checkout: $owner.checkout, session: $owner.session, who: $who, kind: $kind,
           since: $since, until: $until}' \
-        >"$lock/holder" 2>/dev/null && { HOLD_ACQUIRED=yes; return 0; }
-      rm -rf "$lock"
+        >"$lock/holder.$$" 2>/dev/null && mv "$lock/holder.$$" "$lock/holder" && {
+          HOLD_ACQUIRED=yes
+          return 0
+        }
+      rm -f "$lock/holder.$$"
+      rmdir "$lock" 2>/dev/null
+      HOLD_SAID="$platform: the hold cannot be made at $lock"
+      return 1
+    elif [ "$?" -ne 75 ] && [ -z "$queued" ]; then
+      HOLD_SAID="$platform: the hold cannot be made at $lock"
+      return 1
+    fi
+    if { [ -L "$lock" ] || [ ! -d "$lock" ] || [ ! -x "$lock" ]; } &&
+       hold_path_invalid "$lock" lock; then
+      HOLD_SAID="$platform: invalid reservation at $lock"
+      return 1
     fi
     if [ ! -d "$lock" ] && { [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; }; then
       HOLD_SAID="$platform: the hold cannot be made at $lock"
@@ -4969,6 +5124,7 @@ hold_take() {
     if [ "$queued" = held ] && [ ! -d "$lock" ]; then continue; fi
     if [ -d "$lock" ]; then
       holder="$(hold_holder "$lock")"
+      hold_check_record "$lock" "$holder" || return 1
       transfer=""
       if hold_is_this_copys_check "$holder" && json_holds '(.until // 0) > now' <<<"$holder"; then
         if [ -n "${6:-}" ] && ! python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" current-request "$6"; then
@@ -4979,26 +5135,26 @@ hold_take() {
           # A combined request must not renew this reservation while
           # the other platform is unavailable. Recheck it on the last leg.
           if [ "${7:-}" = defer ]; then HOLD_DEFERRED=yes; return 0; fi
-          local extension
-          hold_extend "$lock" "$lease" "$holder" && return 0 || extension=$?
-          if [ "$extension" != 75 ]; then
-            HOLD_SAID="$platform: the hold cannot be made at $lock"
-            return 1
+          local renewal
+          hold_extend "$lock" "$lease" "$holder" && return 0
+          renewal=$?
+          # A release or handoff won the race. Keep the ticket and the original wait budget.
+          if [ "$renewal" = 75 ]; then
+            if [ "$HOLD_WAITED" -ge "$wait" ]; then
+              hold_check_record "$lock" "$(hold_holder "$lock")" || return 1
+              HOLD_SAID="$platform: ownership changed or is being transferred"
+              return 75
+            fi
+            hold_wait_tick "$started" "$wait" "$platform" || return $?
+            continue
           fi
-          # A release or takeover raced renewal. Re-read ownership on the next bounded turn.
-          if [ "$waited" -ge "$wait" ]; then
-            HOLD_SAID="$platform: busy — hold changing; waited $waited s (E2E_WAIT)"
-            return 75
-          fi
-          sleep 1
-          waited=$((waited + 1))
-          HOLD_WAITED="$waited"
-          continue
+          HOLD_SAID="$platform: the hold cannot be made at $lock"
+          return 1
         fi
         # Keep a recorded boot under continuous ownership when tests take over.
         local record="$HOLD_PLACE/$platform.booted.$(printf '%s' "$(pwd)" | cksum | cut -d ' ' -f 1)"
         if [ -e "$record" ] || [ -L "$record" ] || jq -e '.watched | length > 0' <<<"$holder" >/dev/null; then
-          if mkdir "$lock.taking" 2>/dev/null; then
+          if hold_guard "$lock.taking"; then
             if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(hold_holder "$lock")" = "$holder" ] &&
                jq -e --argjson pid "$$" --arg started "$HOLD_PROCESS_START" --arg who "$who" \
                  --slurpfile launch "$record" --argjson lease "$lease" 'now as $at | select(.until > $at) |
@@ -5018,32 +5174,38 @@ hold_take() {
             fi
             rm -f "$lock/holder.$$"
             rmdir "$lock.taking"
+          elif [ "$?" != 75 ]; then
+            return 1
           fi
           HOLD_SAID="$platform: the recorded device changed during transfer; retry the check"
           return 75
         fi
         hold_take_over "$platform" "$lock" "$holder" "is this copy's own" "$record" && { transfer=yes; continue; }
+        [ "$?" != 2 ] || return 1
         holder="$(hold_holder "$lock")"
       fi
       if hold_ran_out "$lock" "$holder"; then
         hold_take_over "$platform" "$lock" "$holder" && continue
+        [ "$?" != 2 ] || return 1
         holder="$(hold_holder "$lock")"
       fi
       held_by="$(hold_named "$holder")"
-      if [ "$waited" -ge "$wait" ]; then
-        HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
+      if [ "$HOLD_WAITED" -ge "$wait" ]; then
+        HOLD_SAID="$platform: busy — held by $held_by; waited $HOLD_WAITED s (E2E_WAIT)"
         return 75
       fi
-      if [ "$held_by" != "$announced" ] || [ $((waited % 60)) -eq 0 ]; then
+      if [ "$held_by" != "$announced" ] || [ $((HOLD_WAITED % 60)) -eq 0 ]; then
         echo "── $platform: waiting — held by $held_by" >&2
         announced="$held_by"
       fi
     fi
-    sleep 1
-    waited=$((waited + 1))
-    HOLD_WAITED="$waited"
+    if [ "$HOLD_WAITED" -ge "$wait" ]; then
+      HOLD_SAID="$platform: ownership changed during acquisition"
+      return 75
+    fi
+    hold_wait_tick "$started" "$wait" "$platform" || return $?
   done
-}
+} 8</dev/null
 
 # Whose turn it is where no hold could be made: the user's. e2e-gate.sh says it, and
 # autotests.sh says it again as the last line of its run (turn_unmade <e2e.json>, which says
@@ -5064,25 +5226,107 @@ hold_renew() {
   holder="$(hold_holder "$lock")" && holder_is_mine "$holder" "$started" &&
     hold_extend "$lock" "$2" "$holder"
 }
-# hold_extend <lock> <lease>: a check's hold, taken again, holds <lease> seconds from now,
+# hold_extend <lock> <lease> <observed holder>: 75 on contention or a lost lease, 1 on write failure.
+# A repeated check holds <lease> seconds from now,
 # or as long as it held already when that is longer.
 hold_extend() {
-  local result=1
-  mkdir "$1.taking" 2>/dev/null || {
-    [ -d "$1.taking" ] || [ ! -d "$1" ] || return 1
-    return 75
-  }
-  if [ "$(hold_holder "$1")" != "$3" ]; then
-    result=75
-  elif jq -e --argjson lease "$2" 'now as $at | select(.until > $at) | .until = ([.until, (($at | floor) + $lease)] | max)' \
-       "$1/holder" >"$1/holder.$$" && mv "$1/holder.$$" "$1/holder"; then
-    result=0
-  elif [ "$(hold_holder "$1")" != "$3" ]; then
-    result=75
-  fi
-  rm -f "$1/holder.$$"
-  rmdir "$1.taking"
-  return "$result"
+  local status=0
+  hold_write_renewal "$@" || status=$?
+  # Only an existing guard needs inspection. Other races use the original wait budget.
+  [ "$status" = 76 ] || return "$status"
+  hold_retire "$1.taking" || return 1
+  return 75
+}
+
+hold_write_renewal() {
+  python3 - "$1.taking" "$1/holder" "$3" "$2" "$1/holder.$$" <<'PYTHON'
+import fcntl
+import json
+import os
+import sys
+import time
+import stat
+
+guard, path, expected, lease, temporary = sys.argv[1:]
+directory, name = os.path.split(path)
+temporary = os.path.basename(temporary)
+flags = os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    os.mkdir(guard)
+except FileExistsError:
+    try:
+        mode = os.lstat(guard).st_mode
+    except FileNotFoundError:
+        sys.exit(75)
+    except OSError:
+        sys.exit(1)
+    sys.exit(76 if stat.S_ISDIR(mode) and os.access(guard, os.X_OK) else 1)
+except OSError:
+    sys.exit(1)
+
+def same(fd, entry):
+    try:
+        return os.path.samestat(os.fstat(fd), os.stat(entry, follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+try:
+    ticket = os.open(guard, flags)
+    fcntl.flock(ticket, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except (FileNotFoundError, BlockingIOError):
+    sys.exit(75)
+except OSError:
+    sys.exit(1)
+try:
+    # Keep all writes inside the observed directory even if its path is reused.
+    folder = os.open(directory, flags)
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=folder)) as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            sys.exit(1)
+        raw = source.read()
+    if not raw:
+        sys.exit(75)
+    record = json.loads(raw)
+    if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
+        sys.exit(1)
+    now = time.time()
+    if record != json.loads(expected) or record["until"] <= now:
+        sys.exit(75)
+    record["until"] = max(record["until"], int(now) + int(lease))
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w") as output:
+            json.dump(record, output)
+            output.write("\n")
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+        # Transfers take the same guard. Recheck the holder after staging the write.
+        with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               dir_fd=folder)) as current:
+            if current.read() != raw:
+                sys.exit(75)
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        if not same(ticket, guard) or not same(folder, directory):
+            sys.exit(75)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+except FileNotFoundError:
+    sys.exit(75)
+except (OSError, KeyError, TypeError, ValueError):
+    sys.exit(1)
+finally:
+    if same(ticket, guard):
+        try:
+            os.rmdir(guard)
+        except FileNotFoundError:
+            pass
+PYTHON
 }
 # hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
 hold_group() {
@@ -5095,6 +5339,7 @@ hold_group() {
 }
 # hold_release <platform>: gives the platform back, only by its holder.
 hold_release() {
+  local platform="$1"
   local lock="$HOLD_PLACE/$1.lock" holder inherited result=1
   holder="$(hold_holder "$lock")" && holder_is_mine "$holder" || return 1
   held_group_done "$lock/group" || return 1
@@ -5107,13 +5352,13 @@ hold_release() {
     return 1
   fi
   # The device operation can outlast this hold. Never remove its successor.
-  mkdir "$lock.taking" 2>/dev/null || return 1
+  hold_guard "$lock.taking" || return 1
   if [ "$(hold_holder "$lock")" = "$holder" ] && rm -rf "$lock"; then
     result=0
   fi
   rmdir "$lock.taking"
   return "$result"
-}
+} 8</dev/null
 
 # A new task opts into post-merge regression before review. Editing the task later
 # cannot turn a missing review or an existing QA failure into a pass.

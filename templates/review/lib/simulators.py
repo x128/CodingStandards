@@ -523,13 +523,11 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
                 taking.mkdir()
             except FileExistsError:
                 return 75
-            try:
+            with takeover(taking, "targeted"):
                 if previous.get("kind") != "simulators" or json.loads(holder.read_text()) != previous:
                     return 75
                 token = uuid.uuid4().hex
                 save(holder, dict(kind="simulators", token=token, until=int(time.time()) + 240))
-            finally:
-                taking.rmdir()
         guard()
         if session and any(e.get("owner") == root and e.get("gate_token") == token
                            and not e.get("run") and e.get("session") != session for e in entries.values()):

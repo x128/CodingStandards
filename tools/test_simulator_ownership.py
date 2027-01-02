@@ -122,32 +122,73 @@ else:
 """
 
 
+class ReservationRollback(unittest.TestCase):
+    def test_only_new_acquisitions_are_rolled_back(self):
+        for release in (False, True):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                sp.run(['git', 'init', '-q'], cwd=root, check=True, timeout=30)
+                (root / '.review').mkdir()
+                (root / '.review/land.conf').write_text('E2E_WAIT=4\n')
+                locks = root / 'devices'
+                lib = root / 'lib'
+                shutil.copytree(SCRIPT.parent, lib)
+                with (lib / 'common.sh').open('a') as source:
+                    source.write("""
+# The first renewal is now deferred. Race the initial reservation check
+# instead, so both a fresh acquisition and an existing lease are exercised.
+eval "$(declare -f hold_take | sed '1s/hold_take/real_take/')"
+hold_take() {
+    if [ "$RELEASE_FIRST" = yes ] && [ "$1" = android ] && [ "${7:-}" = defer ]; then
+        mv "$HOLD_PLACE/android.lock" "$HOLD_PLACE/released" || exit 5
+    fi
+    real_take "$@"
+}
+""")
+                def take(*platforms):
+                    return sp.run(['bash', lib / 'device.sh', 'take', *platforms],
+                                  cwd=root, capture_output=True, timeout=90, text=True,
+                                  env=dict(os.environ, DEVICE_LOCK_DIR=str(locks),
+                                           RELEASE_FIRST='yes' if release else 'no'))
+
+                first = take('android')
+                self.assertEqual(first.returncode, 0, first.stderr)
+                android = locks / 'android.lock'
+                ios = locks / 'ios.lock'
+                ios.mkdir()
+                prior = (android / 'holder').read_bytes()
+                peer = json.loads(prior)
+                peer.update(root='/other', pid=1, pid_started='', session='peer',
+                            checkout=['/other/.git', 1, 2])
+                (ios / 'holder').write_text(json.dumps(peer))
+                both = take('android', 'ios')
+                self.assertEqual(both.returncode, 75, both.stderr)
+                self.assertIn('ios: busy', both.stderr)
+                if not release:
+                    self.assertEqual((android / 'holder').read_bytes(), prior)
+                self.assertEqual((locks / 'released').exists(), release)
+                self.assertEqual(android.exists(), not release)
+                self.assertEqual(json.loads((ios / 'holder').read_text()), peer)
+
+
 class AndroidTransfer(unittest.TestCase):
     def test_release_during_extension(self):
         script = r"""
 source "$1/common.sh"
 HOLD_PLACE=$PWD
 HOLD_PROCESS_START=test
-manual_owner() { echo '{"checkout":"a","session":"b"}'; }
-mv() {
-  if [[ "$race" == late && "$2" == */holder ]]; then
-    rm -rf android.lock
-    return 1
-  fi
-  command mv "$@"
-}
-sleep() { :; }
+manual_owner() { echo '{"checkout":["a",1,2],"session":"b"}'; }
+hold_wait_tick() { HOLD_WAITED=1; }
 hold_take android first agent 60 0 || exit 9
-mkdir() {
-  if [[ "$1" == *.taking ]]; then
-    case "$race" in
-      released) rm android.lock/holder && rmdir android.lock ;;
-      replaced) jq '.session="other" | .who="third"' android.lock/holder >new && mv new android.lock/holder ;;
-      busy) command mkdir "$1" ;;
-      denied) return 1 ;;
-    esac
-  fi
-  command mkdir "$@"
+eval "$(declare -f hold_write_renewal | sed '1s/hold_write_renewal/real_renewal/')"
+hold_write_renewal() {
+  case "$race" in
+    released) rm android.lock/holder && rmdir android.lock ;;
+    replaced) jq '.session="other" | .who="third"' android.lock/holder >new && mv new android.lock/holder ;;
+    busy) return 75 ;;
+    denied) return 1 ;;
+  esac
+  real_renewal "$@"
 }
 race=$2
 code=0
@@ -155,7 +196,7 @@ hold_take android second agent 60 1 || code=$?
 echo "$code $HOLD_WAITED $(jq -r .who android.lock/holder)"
 """
         for race, expected in (("released", "0 1 second"), ("busy", "75 1 first"),
-                               ("late", "0 1 second"), ("replaced", "75 1 third"),
+                               ("replaced", "75 1 third"),
                                ("denied", "1 0 first"), ("none", "0 0 first")):
             with self.subTest(race=race), tempfile.TemporaryDirectory() as tmp:
                 result = sp.run(["bash", "-c", script, "transfer", str(SCRIPT.parent), race],
