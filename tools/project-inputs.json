@@ -87,15 +87,15 @@
     "standstill.sh": [],
     "predecessor.py": []
   },
-  "readers": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
+  "readers": "4e7fc34ddedf490a5164a47e992cb19c7a8386d1318eabc8eab5c874a0dc6dd3",
   "fixed_paths": {
     "tools/test_issue_recovery.py": "8c5e0f899e324b2d5601011e3f6bcb374239150523e038c2bd6ef4d3e90ee3dc",
     "tools/test_command_inputs.py": "c4ea5ac3be5d20bb67710bcdd4d9cc4f6bcfa35b93160b0b9791cf9546a519bf",
-    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
+    "templates/review/lib/task-run.sh": "09df42d6fcff519197830562c2ae6e12f40e8d550c8a093e6780867926c0b068",
     "templates/review/lib/as-asked.py": "e86d72e1992ae6d03af428d833c5ffbfad72e1fa63ef01c396a0bc53545e3495",
     "templates/review/lib/codex_eval.py": "9d0528f2496ae8ddaf4f8093c87ce2cfdb042c246b8d18bf60201833603ab896",
-    "templates/review/lib/common.sh": "fc83c3966e81acddd9b11edea9edf3cd4261e5e0b04eedfb431dad252ff38437",
-    "templates/review/lib/device.sh": "e528a0b72a9dab9ca0bb9d9c8edf81d9a4eba5c9fd3458cea4de81dc99d2aec7",
+    "templates/review/lib/common.sh": "f8ba2dd11e16305429107a03d34f83fa4413851c6fe56d3d8b7b82d60e2e87db",
+    "templates/review/lib/device.sh": "ffe0be7340abc672fef345158fd17b10a26b96a50d036dc351c33abec69a6cf8",
     "templates/review/lib/overfit.py": "0c65e7dcfbd0c7b61bc1bb323cc163721218a0cb0c013e46af99301e3e840630",
     "templates/review/lib/permissions.py": "db064f3051c089e3614fdd2adf09e89ed7c542d9a61da6320860bec3772b2004",
     "templates/review/lib/predecessor.py": "e6ecb48adba336c61f215d363b602d1a7bdbf900d4b34d142c33d3b796360081",
@@ -135,30 +135,30 @@
     "tools/test_stack_chain.py": "d09f497f8832328f2e151c968723bf797e17c6b3089e86a6672f1fc808da837f",
     "tools/test_worker_turns.py": "2f42123596f003d6ed75d3c665572efbfb1555099d8b634478f247c2eea1ce08",
     "tools/whole-way.py": "39e188544e1fda3f8fe67088a325b82758e8647bdeeb737ff91ddb8abf60ae4d",
-    "templates/review/lib/autotests.sh": "9e19a0ac2830da5df60cdf449ee9cd4e147d07eed94a6ce174f8b241cbcebb54",
+    "templates/review/lib/autotests.sh": "a0a50bfe342ee986b04b8c314997840ff6cc6d6110d0a342dbd44e487cd739a2",
     "templates/review/lib/batch_decisions.py": "f1c91ee7a0d4f6e34009f131ceaf87685ff8143715b355ce2a1f0380bd60aaba",
-    "tools/test_simulator_ownership.py": "c7cfd2a8a654a5fe3e3c07c9a1df27209b581f1e6ddcc83d93d30f2225a44f14",
+    "tools/test_simulator_ownership.py": "0bf8c4c4b68e3ddc0b81c15a70addad3433aea69084aabaad2697516d4fdeccb",
     "templates/review/lib/simulators.py": "b5b1e9048f992601002b864204e3f0c514ffd9a593d57fc0d27d48ec9bbe1d61",
     "templates/review/lib/simulator_cache.py": "6a0160734da15e2031489bf0f3acc994478d3e513fb8f1b5776ef8caa1db13bc",
     "templates/review/lib/copies.py": "1dc2179b8330df8b6f85ac61d342b34a28ed8da9c52e4c89d6bcf23b1f2c7b97"
   },
-  "independent_data": "d3fd4d2b203ab5e4ec0380c63846245e3d511beba18195869a05af8619243904",
+  "independent_data": "4e7fc34ddedf490a5164a47e992cb19c7a8386d1318eabc8eab5c874a0dc6dd3",
   "shell_readers": {
     "tools/acts.sh": "4955baf79c0cf9b1aa0e00dbb916174809763afde1a907f9b21af8f61baa28bc",
     "tools/promised.sh": "d31ddda4a9e3e238f8b877474ccd2bb4ef32d3087a5d6753dae562b7e65c338e",
     "tools/release.sh": "3b266e0c915fae0eac71a3d40f1be2e16d5758c1602c7b6cbbba18d248525b1a",
     "tools/scripts-key.sh": "340981c83c153a3555686dc03f89719b4bf2a18b1840fcbdeede20d3f5a1d17e",
     "templates/review/lib/batch.sh": "4386f9fa13ecd1ac4fe318f0d7475863f1304a5f99d30c74f0b924e4c06f097c",
-    "templates/review/lib/e2e-gate.sh": "de0cc82f14fc28a91c3cea50bdaa72c887d07244d35b4621e75703e33ab6a548",
+    "templates/review/lib/e2e-gate.sh": "bcd70614240771067e9a613a86a40fed4d05a302b910222637a3d281717ad59c",
     "templates/review/lib/export-version.sh": "cc73075b556fcb3ead3a6b4e911d328707d6063c12ee97d04667d4b4002512e0",
     "templates/review/lib/land.sh": "2ba2b7ba71927398d1be3987ed480ab8d4fc879e680ac8eda9ae2d62a48a9f59",
     "templates/review/lib/number.sh": "5010bb93168621e80fd64bbb52a12a2f2db6b00783cf22eb5a1a1f6ee523976c",
-    "templates/review/lib/pr-post.sh": "84c04b96de8763118041c7bd4781fee5e8bf034bd5ad543cec1bafee808c57cb",
-    "templates/review/lib/publish.sh": "cc7e12b1bcd83ddc76bee738bea846f2290c50d2c52a53574cbc662678e3f25b",
-    "templates/review/lib/review.sh": "9c0245b4251b75018d50ef1ef7280f11ba953f3ba4adcc26df995627f4ed0d69",
+    "templates/review/lib/pr-post.sh": "413a2b01b9ffc2551c305d5ce0dfd0567a042473006e3ec51986aed3e3bce29e",
+    "templates/review/lib/publish.sh": "ebd5d8b4cbcdfdadd527beab50c4df927d294e5a3a4e940f896f40a9e18d4eeb",
+    "templates/review/lib/review.sh": "dabbf9690ec0180a1e8dfb9e538adfdd6f554fabf10f3da141583f2c408e9738",
     "templates/review/lib/standards-issue.sh": "3c06b273e981463cd8efa08fdad79c7063d1077f6d4fb9b8ce7f94a649d6ad47",
-    "templates/review/lib/stop.sh": "1652d2471dd2e608956836b6787cdba9e8ef7ebb4ff042140a84382e99118f4e",
-    "templates/review/lib/task-run.sh": "f1834456860c790be4758bfda1b2da99c5282c86b37cd546ada93791054367fe",
+    "templates/review/lib/stop.sh": "7aac34bef46d4ce059926eabb245656c2ea19571b487083e301bb8950370d481",
+    "templates/review/lib/task-run.sh": "09df42d6fcff519197830562c2ae6e12f40e8d550c8a093e6780867926c0b068",
     "templates/review/lib/times.sh": "84934c4dae3b118b5739c31e787a7bc83c539e87c6740321581ef8818acece3e",
     "templates/review/lib/update.sh": "007e6896eb435bae3c8d26090e666d5de09f37169d89b35bdbf8b922c17e10d0",
     "tools/test-transfer-current.sh": "594df35a03528fe8c8bf6549641d9de40da9a7035da3770967f523e5f185c7fa",
@@ -169,13 +169,13 @@
   },
   "workflow_scenarios": {
     "templates/review/lib/batch.sh": {
-      "callers": "518f06f12473fc97d47f2bf6e65fc9270f34a0bcb1f5dae117bbf87812f2e752",
+      "callers": "e5d9afee5782cd52f31bb6b698f055db9eb4d96356bd368700026c8ed6176b09",
       "ways": [
         "stops: joint failures"
       ]
     }
   },
   "launch_reviews": {
-    "templates/review/lib/batch.sh": "3e54ad3c8626c31edfd9d8a9f7360a511ad25f4ceb17b682dfdf5c161a6311a1"
+    "templates/review/lib/batch.sh": "ba29f72414d268e03db860e6bc4258a462250bf632ed32cf0fa3964fc5f38f3a"
   }
 }

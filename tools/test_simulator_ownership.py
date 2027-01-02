@@ -317,6 +317,51 @@ class SimulatorOwnership(unittest.TestCase):
         self.addCleanup(self.watcher.close)
         fcntl.flock(self.watcher, fcntl.LOCK_EX)
 
+    def test_only_inaccessible_directory_requests_configuration(self):
+        review = self.root / '.review'
+        review.mkdir()
+        (review / 'land.conf').write_text('E2E_LOCK=platform\n')
+        for name, action in (('ps', 'echo first'), ('mv', 'exit 1')):
+            tool = self.root / name
+            tool.write_text('#!/bin/sh\n' + action + '\n')
+            tool.chmod(0o700)
+
+        def take(folder):
+            env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(folder))
+            result = sp.run([SCRIPT.with_name('device.sh'), 'take', 'android'], cwd=self.root,
+                            env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            return result.stdout + result.stderr
+
+        refused = take(self.home)
+        self.assertIn("cannot register the device request", refused)
+        self.assertNotIn("DEVICE_LOCK_DIR", refused)
+        self.assertIn("DEVICE_LOCK_DIR", take(self.registry / 'impossible'))
+
+    def test_unavailable_process_identity_does_not_request_lock_configuration(self):
+        env = dict(self.env, HOME=str(self.root), DEVICE_LOCK_DIR=str(self.home))
+        review = self.root / '.review'
+        review.mkdir()
+        (review / 'land.conf').write_text('E2E_LOCK=off\nMIN_FREE_GB=1\n')
+        (self.root / '.gitignore').write_text('.review/runs/\nregistry/\n')
+        (self.root / 'AndroidManifest.xml').write_text('android.intent.category.LAUNCHER')
+        for script, action in ((self.root / 'ps', 'exit 1'), (review / 'e2e.sh', 'touch registry/ran')):
+            script.write_text('#!/bin/sh\n' + action + '\n')
+            script.chmod(0o700)
+        for args in (['add', '.'], ['-c', 'user.name=Tester', '-c', 'user.email=test@example.org',
+                                    'commit', '-qm', 'fixture']):
+            sp.run(['git', *args], cwd=self.root, env=env, check=True)
+        run = '.review/runs/offline'
+        result = sp.run([SCRIPT.with_name('e2e-gate.sh'), 'run', run, 'T-1'], cwd=self.root,
+                        env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertFalse((self.home / 'ran').exists())
+        data = json.loads((self.root / run / 'e2e.json').read_text())
+        self.assertEqual(data['unmade'], [], data['reasons'])
+        self.assertEqual(data['results']['android']['exit'], 75)
+        self.assertIn('process start time', ' '.join(data['reasons']))
+        self.assertNotIn('DEVICE_LOCK_DIR', result.stdout + result.stderr)
+
     def test_auto_requires_a_verified_driver_and_honours_exclusive_mode(self):
         conf = self.root / "land.conf"
         driver = self.root / "e2e.sh"
@@ -1287,7 +1332,7 @@ else:
     def test_device_free_run_without_session_identity(self):
         source = (SCRIPT.parent / 'task-run.sh').read_text()
         start = source.index('start_run() {')
-        function = source[start:source.index('\n}', start) + 2]
+        function = source[start:source.index('# in_meta ', start)]
         script = function + """
 manual_owner() { return 1; }
 process_started() { return 1; }

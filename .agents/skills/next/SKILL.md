@@ -55,7 +55,11 @@ developer. QA reads cases and exercises the build as a user.
 
 #### The steps
 
-Use scripts in `CodingStandards/templates/review/lib/`.
+Use `lib=CodingStandards/templates/review/lib`. If a manual job may outlive its launcher, use
+`python3 "$lib/run-owned.py" command args... &` from the project root. Register direct workers and
+any leaving that group in their starting shell with `stop.sh --started "$!"`. Stop hung tests,
+reviews and registered jobs with `stop.sh` in the same checkout and session. Let iOS recorders
+finish on INT.
 
 1. **Take the task** by number. For verbal requests prefer matching open tasks or use the request as
    task and exit criteria. Resume assigned work when asked to continue. Before choosing new work,
@@ -143,7 +147,8 @@ integration. At `on` commit on the current unprotected branch, at `push` on `tas
 | | 3 | accepted findings | step 6 |
 | | 4 | unresolved questions | answer each, see below |
 | | 5 | unusable review | retry |
-| both | 6 | stopped | see refusal below |
+| both | 130, 143 | interrupted, unverified | resume the stopped step when ready |
+| | 6 | stopped | see refusal below |
 | | 1 | error or no green autotests | see refusal below |
 | `land.sh` | 0 | landed | |
 | | 3 | refused | see refusal below |

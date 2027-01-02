@@ -218,12 +218,27 @@ cat >.review/e2e.sh <<'EOF'
 report="$2/${E2E_NAME:-r.xml}"
 mkdir -p "$(dirname "$report")"
 [ -z "${E2E_TOUCH:-}" ] || printf 'touched\n' >>"$E2E_TOUCH"
+if [ -n "${E2E_VIDEO:-}" ]; then
+  python3 "$(dirname "$E2E_VIDEO")/simctl" io lab recordVideo "$E2E_VIDEO" &
+  recording=$!
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$E2E_VIDEO" ] || break
+    sleep 0.05
+  done
+  [ -f "$E2E_VIDEO" ] || exit 1
+fi
 [ -z "${E2E_STAMPS:-}" ] || echo "$1 start $$" >>"$E2E_STAMPS"
 if [ -n "${E2E_WAIT_LOG:-}" ]; then
   until grep -Fq '── android: waiting — held by .review/runs/' "$E2E_WAIT_LOG" 2>/dev/null; do
     [ "$SECONDS" -lt 60 ] || exit 1
     sleep 0.1
   done
+fi
+if [[ "${E2E_VIDEO:-}" == */timeout ]]; then
+  sleep "$E2E_SLEEP" &
+  echo "$!" >"$E2E_VIDEO.peer"
+  wait "$recording"
+  exit $?
 fi
 [ -z "${E2E_SLEEP:-}" ] || sleep "$E2E_SLEEP"
 if [ -n "${E2E_ENV_TIMES:-}" ] && [ "$(cat "$E2E_ENV_TIMES")" -gt 0 ]; then
@@ -584,12 +599,73 @@ stop "with no run going on stop.sh stops nothing" 0 \
   "── no run of the autotests or the review that this copy started goes on"
 printf '{"id": "T-150", "title": "Answer 42", "category": "bugfix", "scope": ["src/*"], '\
 '"exit_criteria": []}' >.review/T-150.json
+# Interrupt the first report copy only after this review has published its own PID.
+mkdir "$WORK/stop-setup" || fail_setup "review setup"
+cat >"$WORK/stop-setup/cp" <<'STUB'
+#!/usr/bin/env bash
+case "${2:-}" in
+  */gates.json)
+    if jq -e --argjson pid "$PPID" '.pid == $pid' "${2%/*}/running.json" >/dev/null 2>&1 &&
+       jq -e '.kind == "review"' "${2%/*}/meta.json" >/dev/null; then
+      kill -TERM "$PPID"
+      exit 1
+    fi ;;
+esac
+exec "$REAL_CP" "$@"
+STUB
+chmod +x "$WORK/stop-setup/cp" || fail_setup "review copy stub"
+REAL_CP="$(type -P cp)" PATH="$WORK/stop-setup:$PATH" REVIEWER_CMD=false MAINTAINER_CMD=false \
+  "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/setup.log" 2>&1
+check "a stop during review setup says how to retry" 143 "Run review.sh again" $? "$WORK/setup.log"
+setup_run="$(newest_run)"
+holds "an interrupted setup never counts as a review" jq -e \
+  '.kind == "review" and .end == "stopped" and .exit == 143 and .count == null' "$setup_run/meta.json"
+holds "the stopped setup is no longer running" test ! -e "$setup_run/running.json"
+# Stop the autotests as soon as the registration writer publishes the PID.
+mkdir "$WORK/stop-register" || fail_setup "autotests registration"
+cat >"$WORK/stop-register/jq" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "-n --argjson pid $PPID --arg started "*)
+    "$REAL_JQ" "$@" || exit 1
+    for record in .review/runs/*-"$PPID"/running.json; do
+      if [ -f "$record" ] && "$REAL_JQ" -e --argjson pid "$PPID" '.pid == $pid' "$record" >/dev/null; then
+        kill -TERM "$PPID"
+        break
+      fi
+    done ;;
+  *) exec "$REAL_JQ" "$@" ;;
+esac
+STUB
+chmod +x "$WORK/stop-register/jq" || fail_setup "registration stub"
+REAL_JQ="$(type -P jq)" PATH="$WORK/stop-register:$PATH" \
+  "$LIB_DIR/autotests.sh" --again --task-file .review/T-150.json >"$WORK/register.log" 2>&1
+check "a stop at registration says how to retry" 143 "Run autotests.sh again" $? "$WORK/register.log"
+registered="$(newest_run)"
+holds "registration already records interruptions" jq -e \
+  '.kind == "autotests" and .end == "stopped" and .exit == 143 and .stage == null' "$registered/meta.json"
+holds "the stopped autotests are no longer running" test ! -e "$registered/running.json"
 # Stop the actual test reviewer. Preparation under load can take longer than a minute.
-cat >"$WORK/wait-reviewer" <<'REVIEWER'
-echo "$$" >"$1"
-exec sleep 300
+mkdir "$WORK/video" || fail_setup "test recording folder"
+cat >"$WORK/video/simctl" <<'REVIEWER'
+import os
+import pathlib
+import signal
+import sys
+import time
+
+ready = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    run = pathlib.Path(ready.with_suffix(".run").read_text().strip())
+    if (run / "running.json").samefile(run / "stop-requested"):
+        ready.with_suffix(".closed").write_text(signal.Signals(sig).name)
+    sys.exit(0)
+
+signal.signal(signal.SIGINT, finish)
+ready.write_text(str(os.getpid()) + "\n")
+time.sleep(300)
 REVIEWER
-REVIEWER_CMD="bash '$WORK/wait-reviewer' '$WORK/reviewer.pid' #" \
+REVIEWER_CMD="python3 '$WORK/video/simctl' io lab recordVideo '$WORK/reviewer.pid' #" \
   MAINTAINER_CMD="cat $WORK/maintainer.json #" \
   "$WORK/pass.sh" --task-file .review/T-150.json >"$WORK/run.log" 2>&1 &
 pass_pid=$!
@@ -605,6 +681,7 @@ done
 read -r reviewer_pid <"$WORK/reviewer.pid" && kill -0 "$reviewer_pid" 2>/dev/null ||
   fail_setup "the test reviewer exited before stop.sh"
 stopped_run="$(newest_run)"
+printf '%s\n' "$PWD/$stopped_run" >"$WORK/reviewer.run"
 CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/peer.log" 2>&1
 check "stop leaves a concurrent review to its own session" 0 "different or unknown owner" $? "$WORK/peer.log"
 holds "the other review is still running" kill -0 "$reviewer_pid"
@@ -620,17 +697,34 @@ reused_pid=$!
  jq -n --argjson pid "$reused_pid" --arg root "$repository" \
    '{pid: $pid, pid_started: "Mon Jan  1 00:00:00 2001", root: $root}' \
    >.review/runs/reused/running.json
- jq -n --arg root "$repository" '{pid: 99999999, pid_started: "Mon Jan  1 00:00:00 2001",
-   root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
+ # An invalid start time must never introduce a second process.
+ jq -n --arg root "$repository" --arg pid "$other_pid" --arg born "$(process_started "$other_pid")" \
+   '{pid: 99999999, pid_started: ("stale\n" + $pid + "\t" + $born), root: $root}' >.review/runs/gone/running.json) || fail_setup "the records stop.sh must pass"
 stop "stop.sh ends the review that this copy started" 0 "── stopped $stopped_run: process $pass_pid"
 says "and what follows is the loop's" "   The loop goes on: go on: a run of the autotests or the" \
   "$WORK/stop.log"
 wait "$pass_pid"
+holds "the review knows it was stopped before video finalization" \
+  grep -qx SIGINT "$WORK/reviewer.closed"
 holds "the run is ended, and the agent it had started with it" eval \
   '! kill -0 "$pass_pid" 2>/dev/null && ! kill -0 "$reviewer_pid" 2>/dev/null'
-record_ended() { [ "$(jq -r '.exit' "$stopped_run/meta.json")" = 143 ]; }
+record_ended() {
+  jq -e '.end == "stopped" and .exit == 143' "$stopped_run/meta.json" &&
+    ( . "$LIB_DIR/common.sh"; review_interrupted "$stopped_run" )
+}
+interruption_limit() (
+  . "$LIB_DIR/common.sh"
+  local stopped red='{"end":"gates-red","same":"gate","failed":"gates"}'
+  stopped=$(task_run_json "$stopped_run") || exit 1
+  task_reading "[$stopped]" '[]' 1 | jq -e '.runs_in_all == 1 and .ends == [] and .stop == null' &&
+  task_reading "[$red,$stopped,$red]" '[]' 2 |
+    jq -e '.runs_in_all == 3 and .ends == ["gates-red","gates-red"] and .stop == "runs"' &&
+  task_reading "[$red,$red,$stopped,$red]" '[]' 5 |
+    jq -e '.runs_in_all == 4 and .same_end_row == 3 and .stop == "same-end"'
+)
+holds "a stopped run counts in history without consuming or resetting the failure limit" interruption_limit
 holds "it went out by its own way: its end is recorded, as stopped" record_ended
-says "and its next step said" "   The loop goes on: " "$WORK/run.log"
+says "and its next step said" "review stopped before verification" "$WORK/run.log"
 holds "its record of a run that goes on is taken away" test ! -e "$stopped_run/running.json"
 holds "the process in the record of another copy goes on, and the record stays" eval \
   'kill -0 "$other_pid" && [ -f .review/runs/of-another/running.json ]'
@@ -665,6 +759,145 @@ wait "$recorder_pid" 2>/dev/null
 holds "it is ended, and one that nobody recorded goes on" eval \
   '! kill -0 "$recorder_pid" 2>/dev/null && kill -0 "$unrecorded_pid"'
 holds "and its record is gone with its folder" test ! -e ".review/runs/started-$recorder_pid"
+# A recording needs INT to finish the file. A command quoting it needs normal termination.
+cat >"$WORK/xcrun" <<'PY'
+import pathlib, signal, sys, time
+out = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    out.write_text(signal.Signals(sig).name)
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, finish)
+out.touch()
+time.sleep(60)
+PY
+mkdir "$WORK/Xcode Beta.app" || fail_setup "recorder folder"
+cp "$WORK/xcrun" "$WORK/Xcode Beta.app/simctl" || fail_setup "recorder path"
+cp "$WORK/xcrun" "$WORK/unrelated" || fail_setup "unrelated command"
+cat >"$WORK/simctl" <<'STUB'
+trap 'echo SIGTERM > "$4"; exit 0' TERM
+trap 'echo SIGINT > "$4"; exit 0' INT
+touch "$4"
+for ((i=0;i<200;i++)); do sleep 0.1; done
+STUB
+for kind in recording spaced sdk argument unrelated empty; do
+  program="$WORK/xcrun"
+  args=(simctl io lab recordVideo)
+  case "$kind" in
+    spaced) program="$WORK/Xcode Beta.app/simctl"; args=(io lab recordVideo) ;;
+    sdk) args=(--sdk iphonesimulator simctl io lab recordVideo) ;;
+    argument) args=(--note ./simctl io lab recordVideo) ;;
+    unrelated) program="$WORK/unrelated" ;;
+  esac
+  if [ "$kind" = empty ]; then
+    (exec -a '' /bin/bash "$WORK/simctl" io lab recordVideo "$WORK/$kind.signal") &
+  else
+    python3 "$program" "${args[@]}" "$WORK/$kind.signal" &
+  fi
+  helper=$!
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$WORK/$kind.signal" ] || break
+    sleep 0.1
+  done
+  holds "$kind is ready" test -f "$WORK/$kind.signal"
+  "$LIB_DIR/stop.sh" --started "$helper" >"$WORK/stop.log" 2>&1 || fail_setup "register $kind"
+  stop "stop the $kind" 0 "── stopped .review/runs/started-$helper"
+  wait "$helper" 2>/dev/null
+done
+holds "the recorder can finish writing" grep -qx SIGINT "$WORK/recording.signal"
+holds "a recorder path can contain spaces" grep -qx SIGINT "$WORK/spaced.signal"
+holds "xcrun accepts an explicit SDK" grep -qx SIGINT "$WORK/sdk.signal"
+holds "an empty program name cannot promote an argument" grep -qx SIGTERM "$WORK/empty.signal"
+holds "another program mentioning simctl gets TERM" grep -qx SIGTERM "$WORK/unrelated.signal"
+holds "an argument does not identify a recorder" grep -qx SIGTERM "$WORK/argument.signal"
+# Python keeps an exited child in the process table until its parent calls wait().
+python3 - "$WORK" "$LIB_DIR/stop.sh" >"$WORK/unreaped.log" 2>&1 <<'RECORDER'
+from pathlib import Path
+import subprocess as sp
+import sys
+import time
+
+work, stop = map(Path, sys.argv[1:])
+marker = work / "unreaped.signal"
+with sp.Popen([sys.executable, work / "xcrun", "simctl", "io", "lab", "recordVideo", marker]) as proc:
+    try:
+        for _ in range(100):
+            if marker.exists():
+                break
+            time.sleep(.05)
+        if not marker.exists():
+            raise SystemExit("fixture did not start")
+        sp.run([stop, "--started", str(proc.pid)], check=True)
+        sp.run([stop], check=True, timeout=15)
+        if proc.wait(timeout=2) or marker.read_text() != "SIGINT":
+            raise SystemExit("recorder did not finish")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+RECORDER
+check "stop accepts a finished recorder before its parent collects it" 0 "── stopped" $? "$WORK/unreaped.log"
+# Register the launcher before its recorder exists. The child needs its own record.
+bash -c '
+  for ((i=0; i<100; i++)); do
+    [ ! -f "$1/launch-recorder" ] || break
+    sleep 0.1
+  done
+  [ -f "$1/launch-recorder" ] || exit 1
+  python3 "$1/Xcode Beta.app/simctl" io lab recordVideo --codec=h264 "$1/direct.signal" &
+  recorder=$!
+  "$2/stop.sh" --started "$!" || exit 1
+  echo "$recorder" >"$1/direct.pid"
+' bash "$WORK" "$LIB_DIR" >"$WORK/direct.log" 2>&1 &
+launcher=$!
+"$LIB_DIR/stop.sh" --started "$launcher" >"$WORK/launcher.log" 2>&1 || fail_setup "register launcher"
+touch "$WORK/launch-recorder"
+wait "$launcher" || fail_setup "register the direct recorder"
+direct_pid="$(cat "$WORK/direct.pid")"
+for ((i=0; i<100; i++)); do
+  [ ! -f "$WORK/direct.signal" ] || break
+  sleep 0.1
+done
+holds "the recorder outlives its launching shell" test -f "$WORK/direct.signal"
+stop "the recorder keeps its own registration" 0 "── stopped .review/runs/started-$direct_pid"
+holds "the orphaned recorder can finish writing" grep -qx SIGINT "$WORK/direct.signal"
+holds "only the registered recorder ends" kill -0 "$unrecorded_pid"
+# A third-party launcher cannot register a worker before exiting.
+python3 "$LIB_DIR/run-owned.py" bash -c '
+  python3 "$1/Xcode Beta.app/simctl" io lab recordVideo "$1/session.signal" &
+  echo "$$" >"$1/session.launcher"
+' bash "$WORK" >"$WORK/session.log" 2>&1 &
+supervisor=$!
+for ((i=0; i<100; i++)); do
+  if [ -f "$WORK/session.signal" ] && [ -s "$WORK/session.launcher" ] &&
+      ! kill -0 "$(cat "$WORK/session.launcher")" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+holds "the private recorder started" test -f "$WORK/session.signal"
+if kill -0 "$(cat "$WORK/session.launcher")" 2>/dev/null; then fail_setup "launcher still alive"; fi
+CODEX_THREAD_ID="${CODEX_THREAD_ID:-}-peer" "$LIB_DIR/stop.sh" >"$WORK/session-peer.log" 2>&1 ||
+  fail_setup "check other session"
+holds "another session leaves the private recorder alone" test ! -s "$WORK/session.signal"
+stop "the private group retains the late recorder" 0 "── stopped"
+wait "$supervisor" || true
+holds "the unmodified launcher leaves a finishable recording" grep -qx SIGINT "$WORK/session.signal"
+holds "unrelated processes survive group discovery" kill -0 "$unrecorded_pid"
+# The wrapper exits before stop. The child cannot be found by walking its parent then.
+(
+  sleep 120 &
+  echo "$!" >"$WORK/helper.pid"
+  while [ ! -f "$WORK/wrapper.done" ]; do sleep 0.1; done
+) &
+wrapper=$!
+for ((i=0; i<100; i++)); do
+  [ ! -s "$WORK/helper.pid" ] || break
+  sleep 0.1
+done
+"$LIB_DIR/stop.sh" --started "$wrapper" >"$WORK/stop.log" 2>&1
+touch "$WORK/wrapper.done"
+wait "$wrapper"
+stop "a recorded helper outlives its wrapper" 0 "── stopped .review/runs/started-$wrapper"
+holds "only the recorded helper ends" eval \
+  '! kill -0 "$(cat "$WORK/helper.pid")" 2>/dev/null && kill -0 "$unrecorded_pid"'
 kill "$unrecorded_pid" 2>/dev/null
 wait "$unrecorded_pid" 2>/dev/null
 review "an escalated finding waits for an answer" 4 "escalated         : 1" \
@@ -1963,12 +2196,6 @@ arrives "$holds/android.lock/group" || fail_setup "the run to be killed recorded
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 gate_pid="$(jq -r '.pid' "$holds/android.lock/holder" 2>/dev/null)"
 case "$gate_pid" in ''|*[!0-9]*) gate_pid="" ;; esac
-[ -z "$gate_pid" ] || kill -9 "$gate_pid"
-HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
-check "a gate killed while its tests run gives the platform back" 0 \
-  "ran out — taking over" $? "$WORK/second.log"
-says "and whoever takes it over stops the tests it left running" \
-  "; stopped what it left running: " "$WORK/second.log"
 # The harness, whose gate is gone, is no child of this test: once stopped it may stay a
 # zombie until the system reaps it.
 runs_still() {
@@ -1976,6 +2203,22 @@ runs_still() {
     '' | *Z*) return 1 ;;
   esac
 }
+if (cd "$copy" && . "$LIB_DIR/common.sh" && held_group_finished "$holds/android.lock/group"); then
+  fail_setup "a different checkout must wait for a live group"
+fi
+holds "the waiting checkout leaves the group alone" runs_still "$harness_pid"
+[ -z "$gate_pid" ] || kill -9 "$gate_pid"
+# Only the original worker can clean up. Verify that before starting the next run.
+for ((i=0; i<60; i++)); do
+  runs_still "$harness_pid" || break
+  sleep 0.1
+done
+if runs_still "$harness_pid"; then
+  fail_setup "the owner did not stop its own abandoned harness"
+fi
+HOLD_LEASE=3 HOLD_RENEW=1 gate_wait "$copy" "$WORK/second.log"
+check "a gate killed while its tests run gives the platform back" 0 \
+  "ran out — taking over" $? "$WORK/second.log"
 sleep 1
 if runs_still "$harness_pid"; then
   echo "FAIL  the first harness is gone: process $harness_pid still runs"
@@ -2025,7 +2268,8 @@ rm -f "$WORK/reviewer-ran"
 JQ_GROUP=5 PATH="$WORK/group-jq:$PATH" E2E_STAMPS="$WORK/stamps" \
   gate_wait "$repository" "$WORK/run.log"
 check "a harness whose group cannot be recorded with the hold is not started" 75 \
-  "android: the hold cannot be made at $holds/android.lock" $? "$WORK/run.log"
+  "android: cannot record the harness group under the current hold" $? "$WORK/run.log"
+never_says "a failed group registration does not request configuration" "DEVICE_LOCK_DIR" "$WORK/run.log"
 if [ ! -s "$WORK/stamps" ] && [ ! -e "$holds/android.lock" ]; then
   echo "ok    no test of it ran, and the platform is given back"
 else
@@ -2095,7 +2339,20 @@ fi
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\n' >.review/land.conf
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/stamps"
-E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
+mkdir -p "$WORK/gate-video"
+cat >"$WORK/gate-video/simctl" <<'VIDEO'
+import pathlib, signal, sys, time
+out = pathlib.Path(sys.argv[-1])
+def finish(sig, frame):
+    time.sleep(.2)
+    out.write_text(signal.Signals(sig).name)
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, finish)
+out.touch()
+time.sleep(30)
+VIDEO
+E2E_VIDEO="$WORK/gate-video/direct" E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to be stopped did not start"
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
 [ -d "$holds/android.lock" ] && held_while_running=yes || held_while_running=no
@@ -2103,6 +2360,7 @@ kill -TERM "$held_pid"
 stopped_at="$(date +%s)"
 wait "$held_pid"
 stopped_in=$(( $(date +%s) - stopped_at ))
+holds "direct interruption finalizes harness video" grep -qx SIGINT "$WORK/gate-video/direct"
 if [ "$held_while_running" = yes ] && [ ! -e "$holds/android.lock" ] && [ "$stopped_in" -lt 10 ]
 then
   echo "ok    a run that is stopped releases at once"
@@ -2128,14 +2386,50 @@ fi
 E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run stop.sh ends did not start"
 harness_pid="$(awk '$2 == "start" { print $3; exit }' "$WORK/stamps")"
+# Simulate a stop after the harness wrote its result but before the run finished.
+echo '{"status":"passed"}' >"$(newest_run)/e2e.json"
 "$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
 check "stop.sh ends a run of the autotests while its tests go on" 0 "── stopped .review/runs/" $? \
   "$WORK/stop.log"
 wait "$held_pid"
 holds "the platform is given back" test ! -e "$holds/android.lock"
 holds "its tests are stopped" eval '! runs_still "$harness_pid"'
-record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" '.exit == 143'
-says "with its next step" "   The loop goes on: " "$WORK/run.log"
+record_holds "and the run recorded its end, as stopped" "$(newest_run)/meta.json" \
+  '.exit == 143 and .end == "stopped"'
+holds "a stopped run cannot lend its report to another run" test ! -f "$(newest_run)/e2e.json"
+says "with its next step" \
+  "The loop goes on: autotests stopped before verification. Run autotests.sh again" "$WORK/run.log"
+holds "an interruption is not a failed check" not grep -q 'find why it is red' "$WORK/run.log"
+(
+  . "$LIB_DIR/common.sh"
+  sample="$WORK/partial-stop"
+  mkdir -p "$sample" || exit 1
+  echo '{"end":"stopped","exit":143}' >"$sample/meta.json"
+  echo '{"lint":{"status":"fail"}}' >"$sample/gates.json"
+  task_run_json "$sample" | jq -e '.end == "stopped" and .failed == null and .same == null'
+) || fail_setup "a partial result from a stopped run must not count as a repeated failure"
+# Stop a retry without erasing the result that led to it.
+echo 2 >"$WORK/env-times"
+E2E_ENV_TIMES="$WORK/env-times" held_review "$repository" "$WORK/run.log" --again
+check "two unavailable attempts leave a result to retry" 75 "E2E COULD NOT RUN" $? "$WORK/run.log"
+: >"$WORK/stamps"
+E2E_SLEEP=30 E2E_STAMPS="$WORK/stamps" held_start "$repository" "$WORK/run.log"
+stamped "android start" || fail_setup "the retry did not start"
+"$LIB_DIR/stop.sh" >"$WORK/stop.log" 2>&1
+wait "$held_pid"
+check "a retry has its own stop record" 143 "retry stopped before verification" $? "$WORK/run.log"
+record_holds "the attempt records its interruption" "$(newest_run)/e2e-again/1/interrupted.json" \
+  '.end == "stopped" and .exit == 143'
+record_holds "the previous result stands" "$(newest_run)/meta.json" \
+  '.end == "environment" and .exit == 75'
+retry_run="$(newest_run)"
+( . "$LIB_DIR/common.sh" && task_runs_json "$(jq -r .task "$retry_run/meta.json")" ) | jq -e '
+  last | .end == "environment" and .failed == null and
+  .interrupted_retries == [{attempt: 1, end: "stopped", exit: 143}]' ||
+  fail_setup "the history must show the interruption without replacing the prior outcome"
+retry_lack="$(. "$LIB_DIR/common.sh" && autotests_lack "$retry_run" "$(jq -r .task_file "$retry_run/meta.json")" \
+  "$(jq -r .diff_from "$retry_run/meta.json")")"
+holds "an interrupted retry gives no delivery pass" test -n "$retry_lack"
 rm -f "$WORK/reviewer-ran"
 : >"$WORK/a-file"
 DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log" --again
@@ -2149,9 +2443,10 @@ DEVICE_LOCK_DIR="$WORK/a-file/devices" held_review "$repository" "$WORK/run.log"
 check "E2E_LOCK=off runs without a hold" 0 "── e2e: pass on android" $? "$WORK/run.log"
 # A harness that ends by itself within E2E_TIMEOUT is read by what it left, held or not.
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=30\n' >.review/land.conf
-held_review "$repository" "$WORK/run.log" --again
+E2E_VIDEO="$WORK/gate-video/normal" held_review "$repository" "$WORK/run.log" --again
 check "a harness that ends within E2E_TIMEOUT passes" 0 "── e2e: pass on android" $? \
   "$WORK/run.log"
+holds "a recorder that outlives a successful harness finishes" grep -qx SIGINT "$WORK/gate-video/normal"
 never_says "and its platform is not one whose hold cannot be made" "the hold cannot be made" \
   "$WORK/run.log"
 E2E_XML="$(xml shows42=failed starts)" held_review "$repository" "$WORK/run.log" --again
@@ -2161,14 +2456,46 @@ printf 'E2E_LOCK=off\n' >>.review/land.conf
 held_review "$repository" "$WORK/run.log" --again
 check "and with E2E_LOCK=off one that ends within E2E_TIMEOUT passes" 0 \
   "── e2e: pass on android" $? "$WORK/run.log"
+# Model a writer still draining after the harness exits, without a real grace-period wait.
+mkdir -p "$WORK/pending"
+ln -s "$LIB_DIR/common.sh" "$WORK/pending/common.sh"
+sed '/^call_harness() {$/a\
+  HARNESS_PID=fixture exit_code=0\
+  "$HARNESS" "$1" "$2" || exit_code=$?\
+  if [ "$pending_timeout" = yes ]; then touch "$RUN_DIR/e2e/$1.timed-out"; fi\
+  if [ "$pending_timeout" = handled ]; then touch "$RUN_DIR/e2e/$1.timed-out"; exit_code=75; return 0; fi\
+  return 75
+' "$LIB_DIR/e2e-gate.sh" >"$WORK/pending/gate.sh"
+pending_timeout=no E2E_XML="$(xml shows42=failed starts)" E2E_AGAIN=true \
+  bash "$WORK/pending/gate.sh" run "$WORK/pending/red" T-102 >"$WORK/pending/log" 2>&1
+check "pending cleanup preserves a failed test" 2 "android: failed: AnswerE2E.shows42" \
+  $? "$WORK/pending/log"
+pending_timeout=yes E2E_AGAIN=true \
+  bash "$WORK/pending/gate.sh" run "$WORK/pending/timeout" T-102 >"$WORK/pending/log" 2>&1
+check "pending cleanup preserves a deadline" 75 "E2E_TIMEOUT" $? "$WORK/pending/log"
+record_holds "unfinished video cannot pass" "$WORK/pending/timeout/e2e.json" \
+  '.status == "environment" and .results.android.outcome == "environment"'
+pending_timeout=handled E2E_XML="$(xml shows42=failed starts)" E2E_AGAIN=true \
+  bash "$WORK/pending/gate.sh" run "$WORK/pending/handled" T-102 >"$WORK/pending/log" 2>&1
+check "a timeout outranks the harness retry code" 2 "android: failed: AnswerE2E.shows42" \
+  $? "$WORK/pending/log"
+never_says "a timed-out report is not retried" "runs once more" "$WORK/pending/log"
 printf 'THRESHOLD=major\nLANDING=off\nASK_AFTER_RUNS=100\nE2E_TIMEOUT=2\n' >.review/land.conf
 : >"$WORK/stamps"
-E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
+E2E_VIDEO="$WORK/gate-video/timeout" E2E_STAMPS="$WORK/stamps" E2E_SLEEP=60 held_start "$repository" "$WORK/run.log" --again
 stamped "android start" || fail_setup "the tests of the run to time out did not start"
 started_at="$(date +%s)"
 wait "$held_pid"
 check "a harness that does not end is stopped" 75 \
   "android: .review/e2e.sh did not end in 2 s (E2E_TIMEOUT) and was stopped" $? "$WORK/run.log"
+holds "timeout finalizes harness video" grep -qx SIGINT "$WORK/gate-video/timeout"
+peer="$(cat "$WORK/gate-video/timeout.peer")"
+for ((i=0; i<20; i++)); do
+  kill -0 "$peer" 2>/dev/null || break
+  sleep 0.05
+done
+holds "timeout stops workers even when the harness exits with its recorder" \
+  bash -c '. "$1/common.sh"; process_gone "$2"' bash "$LIB_DIR" "$peer"
 if [ $(( $(date +%s) - started_at )) -lt 20 ] && [ ! -e "$holds/android.lock" ]; then
   echo "ok    the run then ends, and gives the platform back"
 else
