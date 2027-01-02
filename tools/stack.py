@@ -1159,22 +1159,28 @@ def command_scenarios(checks, name, root=None):
     return scenarios
 
 
-def workflow_scope(start, parent, child, paths, checks, compare):
+def workflow_scope(start, parent, child, paths, checks, compare, *, trusted):
     """Only the original checker can say which project scenarios run a command."""
     manifest = "tools/project-inputs.json"
     commands = paths - {manifest}
     if (manifest not in paths or not commands
-            or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.]sh", name)
-                       and name != SELFTEST for name in commands)):
+            or not all(re.fullmatch(r"templates/review/lib/[\w-]+[.](?:sh|py)", name)
+                       and name not in {SELFTEST, "templates/review/lib/selftest_groups.py"} for name in commands)):
         return None
     try:
-        baseline = json.loads((start / manifest).read_text())
+        # A replanned suffix must not certify its own launcher or checker.
+        # Read the original evidence with the original inventory functions.
+        if start != trusted:
+            import runpy
+            compare = runpy.run_path(str(trusted / "tools/integration_gate.py"))
+            checks = runpy.run_path(str(trusted / "tools/whole-way.py"))
+        baseline = json.loads((trusted / manifest).read_text())
         scope = baseline["workflow_scenarios"]
         ways = set()
         for name in commands:
             # The command itself is verified below against both inventories.
             # Only changes to potential callers invalidate its scenario map.
-            callers = compare["scenario_signature"](start, {name})
+            callers = compare["scenario_signature"](trusted, {name})
             if not callers or scope[name]["callers"] != callers:
                 return None
             selected = scope[name]["ways"]
@@ -1184,16 +1190,20 @@ def workflow_scope(start, parent, child, paths, checks, compare):
             # certifies that a new dispatcher cannot reach the command.
             review = baseline["launch_reviews"][name]
             if any(launch_inventory(root, name, selected, compare) != review
-                   for root in (start, parent, child)):
+                   for root in dict.fromkeys((trusted, start, parent, child))):
                 return None
-            observed = command_scenarios(checks, name, start)
+            observed = command_scenarios(checks, name, trusted)
             if not observed:
                 return None
             ways.update(observed)
             ways.update(selected)
         if not ways <= checks["WAYS"].keys() - checks["SOURCE_PROBES"]:
             return None
-        return ways if reviewed_workflow_inputs(start, parent, child, paths, compare) else None
+        # The same command may have changed earlier. Its digest can move,
+        # but the reviewed policy and every potential caller must survive.
+        if parent != trusted and not reviewed_workflow_inputs(trusted, trusted, parent, paths, compare):
+            return None
+        return ways if reviewed_workflow_inputs(parent, parent, child, paths, compare) else None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError):
         return None
 
@@ -1628,9 +1638,9 @@ def plan_ranges(base, heads, snapshots, start, inherited=(), changed_readers=(),
                 else:
                     isolate = snapshot([parent], ignore_content=ignored) != snapshot(
                         [child], ignore_content=ignored)
-            if (start == trusted and isolate and not separate_remaining and index + 1 < len(heads)
+            if (isolate and not separate_remaining and index + 1 < len(heads)
                     and not linked[index] and not linked[index+1]):
-                selected = workflow_scope(start, parent, child, paths, checks, compare)
+                selected = workflow_scope(start, parent, child, paths, checks, compare, trusted=trusted)
                 if selected:
                     scopes[index] = selected
                     isolate = False

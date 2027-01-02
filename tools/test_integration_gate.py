@@ -1844,7 +1844,8 @@ esac
                 stack.integration_ranges(base, heads, [self.result]*3)
             self.assertIn("test_send", failure.exception.cmd)
 
-    def scoped_workflows(self, *, second=None, target="publish.sh", third=None, indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
+    def scoped_workflows(self, *, second=None, target="publish.sh", third=None, helper=False, companion=False,
+                         indirect=False, dispatch=None, prior=False, caller=False, change_scope=False, repeat=False, stale=False, broken=False):
         import hashlib
         import integration_gate as gate
         self.integration_heads(2)
@@ -1886,8 +1887,17 @@ if __name__ != "__main__":
         spec["shell_readers"][issue.relative_to(self.repo).as_posix()] = (
             hashlib.sha256(issue.read_bytes()).hexdigest())
 
+        pins = spec["shell_readers"]
+        if helper:
+            with (self.repo / script).open("a") as out:
+                out.write('python3 -B "$LIB_DIR/route_helper.py"\n')
+            pins[script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+            script = "templates/review/lib/route_helper.py"
+            (self.repo / script).write_text("answer = 1\n")
+            pins = spec["fixed_paths"]
+
         def refresh():
-            spec["shell_readers"][script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
+            pins[script] = hashlib.sha256((self.repo / script).read_bytes()).hexdigest()
             commands = gate.command_inputs(self.repo, reviewed=spec["fixed_paths"])
             signature = gate.scenario_signature(self.repo, commands, reviewed=spec["fixed_paths"])
             spec.update(readers=signature, independent_data=signature)
@@ -1920,6 +1930,9 @@ if __name__ != "__main__":
         self.git("checkout", "-qb", "routing")
         with (self.repo / script).open("a") as out:
             out.write("# broken routing\n" if broken else "# routing revision\n")
+        if companion:
+            with (tools / "test_item0.py").open("a") as out:
+                out.write("# local test revision\n")
         if not stale:
             refresh()
         if change_scope:
@@ -2021,6 +2034,31 @@ if __name__ != "__main__":
         self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
         self.assertTrue((nested / "launcher").is_file())
         self.assert_jobs(1, compare_all=True)
+
+    def test_covered_command_after_suffix_replan(self):
+        import stack
+        from unittest.mock import patch
+        heads = self.scoped_workflows(second="valid", repeat=True, third="publish.sh", companion=True)
+        with patch.object(stack, "ROOT", self.repo), patch.dict(os.environ, self.env), \
+                patch.object(stack, "plan_ranges", wraps=stack.plan_ranges) as planner:
+            plan = stack.integration_ranges(self.git("rev-parse", "HEAD"), heads, [self.result]*3)
+        self.assertGreater(planner.call_count, 1)
+        self.assertEqual(plan, [range(1), range(1, 3)])
+        self.assertEqual(self.log.read_text().splitlines().count("intermediate stops: joint failures"), 1)
+
+    def test_covered_middle_command_can_share_forward(self):
+        heads = self.scoped_workflows(second="valid", repeat=True, third="publish.sh")
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 2)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
+
+    def test_covered_python_command_can_share_forward(self):
+        heads = self.scoped_workflows(second="valid", helper=True)
+        self.land_chain(True, heads)
+        rows = self.log.read_text().splitlines()
+        self.assertEqual(rows.count("gate"), 1)
+        self.assertEqual(rows.count("intermediate stops: joint failures"), 1)
 
     def test_middle_refresh_finishes_covered_batch(self):
         heads = self.scoped_workflows(second="valid", third="review.sh")
