@@ -704,8 +704,9 @@ owed_replies() {
 # there yet. publish.sh alone sends it, in the order owed_to_github lists it (pr-post.sh
 # owed), and lists it when it cannot.
 #
-# A quota stop has no verdict to post. It remains a failed run for the latest-review gate.
-quota_interrupted() {
+# Interrupted reviews have no verdict to post and cannot supply a passing review.
+review_interrupted() {
+  json_holds '.end == "stopped"' "$1/meta.json" && return 0
   [ -f "$1/quota" ] && [ ! -f "$1/approved.json" ] && [ ! -f "$1/escalated.json" ] \
     && json_holds '.end == "error" and .exit == 1 and
         (.stage == "reviewer" or .stage == "maintainer")' "$1/meta.json"
@@ -721,7 +722,7 @@ owed_runs() {
   local task_id="$1" pr_url="$2" run landed_at
   landed_at="$(task_landed_at "$task_id")"
   review_runs_of "$task_id" | while IFS= read -r run; do
-    quota_interrupted "$run" && continue
+    review_interrupted "$run" && continue
     [ ! -f "$run/pr-review.json" ] || continue
     if [ -n "$pr_url" ] && json_holds --arg url "$pr_url" '.pr_url == $url' "$run/meta.json"
     then
@@ -2502,6 +2503,10 @@ red_beside_list() {
 # ended it.
 run_result() {
   local run="$1" status
+  if json_holds '.end == "stopped"' "$run/meta.json"; then
+    echo "autotests stopped before verification"
+    return 0
+  fi
   status="$(jq -r '.status // ""' "$(run_e2e_record "$run")" 2>/dev/null)"
   if [ ! -f "$run/gates.json" ]; then
     echo "did not finish"
@@ -2623,7 +2628,7 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
 | ($e2e | parsed | if type == "object" then . else {} end) as $e2e
 | ($findings | parsed) as $findings
 | ($quote_lines | parsed | if type == "object" then . else {} end) as $quote_lines
-| (($approved | type) == "array") as $reviewed
+| (.end != "stopped" and ($approved | type) == "array") as $reviewed
 | ($gates | red_gates) as $red_gates
 | (.end
    // (if $reviewed then
@@ -2638,7 +2643,8 @@ def parsed: if . == "" then null else (try fromjson catch null) end;
        elif $e2e.status == "no-harness" then "no-harness"
        elif (($findings | objects | .findings | arrays | length) // -1) == 0 then "unusable"
        else "error" end)) as $ending
-| (if ($red_gates | length) > 0 then "gates"
+| (if $ending == "stopped" then null
+   elif ($red_gates | length) > 0 then "gates"
    elif $e2e.status == "red" then "e2e"
    elif $e2e.status == "no-harness" or $e2e.status == "no-test" then "harness"
    elif $ending == "unusable" then "unusable"
@@ -2719,6 +2725,14 @@ task_run_json() {
     *) same="$(printf '%s' "$entry" | jq -r '.same' | sha256_stdin)" || return 1
        entry="$(printf '%s' "$entry" | jq -c --arg same "$same" '.same = $same')" || return 1 ;;
   esac
+  # Keep the attempt history separate from the outcome and failure digest of the run.
+  local -a interrupted=("$run"/e2e-again/[0-9]*/interrupted.json)
+  if [ -f "${interrupted[0]:-}" ]; then
+    jq -cn --argjson entry "$entry" '$entry + {interrupted_retries:
+      ([inputs | {attempt: (input_filename | split("/")[-2] | tonumber), end, exit}]
+       | sort_by(.attempt))}' "${interrupted[@]}"
+    return
+  fi
   printf '%s\n' "$entry"
 }
 
@@ -2856,9 +2870,11 @@ def same_place($a; $b):
    | select(($earlier.epoch // 0) < $latest.history[-1].epoch)
    | $earlier.accepted[] | select(same_place(.; $latest))
    | {before: (. + {run:$earlier.run}), now: $latest.history[-1]}] as $prior_series
-| ([$runs | reverse | .[] | .reviewed or .green] | (index(true) // length)) as $no_review_row
-| ($runs | reverse) as $newest_first
-| (reduce $runs[] as $entry ([];
+# A deliberate interruption is history, not another attempt at getting a review.
+| ($runs | map(select(.end != "stopped"))) as $attempts
+| ($attempts | reverse) as $newest_first
+| ($newest_first | map(.reviewed or .green) | (index(true) // length)) as $no_review_row
+| (reduce $attempts[] as $entry ([];
      if $entry.green and .[-1].failed == "unusable" then . else . + [$entry] end)
    | reverse) as $told
 | (if ($told | length) == 0 or $told[0].same == null then 0
@@ -3567,6 +3583,9 @@ qa_asks() {
 #    are run_review_is_complete: the review's status on the pull request asks for those alone.
 run_review_is_complete() {
   local run="$1" artifact
+  if [ -f "$run/meta.json" ] && review_interrupted "$run"; then
+    refuse 1 "$run was interrupted — run review.sh again"
+  fi
   for artifact in meta.json verdicts.json approved.json escalated.json; do
     [ -f "$run/$artifact" ] || \
       refuse 1 "$run has no $artifact — this is not a completed review run"
@@ -4613,7 +4632,7 @@ say_after_merge_unsettled() {
 # `group`, {group, group_started}, is the process group of the harness and when its leader
 # started: a file of its own, since the holder's renewal writes `holder` meanwhile. The hold is a lease: it holds until `until`, and only
 # a holder that lives renews it, so a run that was killed frees the platform by itself, and
-# whoever takes it over stops the process group it left running. A run that still lives
+# its own renewal worker stops the process group it left running. A run that still lives
 # keeps its hold when it renewed late, as after a machine that slept. A check's hold (kind
 # agent) runs out by its lease alone: the check takes the platform again to keep it, and a
 # run of the same copy of the project takes it over at once. HOLD_PLACE is the place
@@ -4692,8 +4711,138 @@ sys.exit(1)' "$1"
 }
 
 # When process <pid> started, or nothing if the process is absent or unreadable.
+# A recorder can finish before TERM reaches the parent. Only a request
+# linked to this registration counts, even when a retry reuses a PID.
+stop_requested() {
+  [ -n "${1:-}" ] && [ "$1/running.json" -ef "$1/stop-requested" ]
+}
+
 process_started() {
   LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# Whether <pid> is still the process that started at <started>.
+is_still() {
+  # A child awaiting wait() retains its PID and start time, but has already closed its files.
+  local state born
+  read -r state born < <(LC_ALL=C ps -o stat= -o lstart= -p "$1" 2>/dev/null) || return 1
+  [[ "$state" != Z* && -n "$2" && "$born" = "$2" ]]
+}
+# signal_processes <INT|TERM|KILL> <lines of pid and start>: to each that is still that process.
+signal_processes() {
+  local pid started
+  while IFS=$'\t' read -r pid started; do
+    [ -n "$pid" ] || continue
+    ! is_still "$pid" "$started" || kill "-$1" "$pid" 2>/dev/null
+  done <<<"$2"
+}
+any_left() {
+  local pid started
+  while IFS=$'\t' read -r pid started; do
+    [ -n "$pid" ] || continue
+    ! is_still "$pid" "$started" || return 0
+  done <<<"$1"
+  return 1
+}
+
+# Match the command, never an example embedded in a shell command or log argument.
+is_recorder() {
+  # ps joins arguments with spaces. A path with spaces and a quoted example need real argv.
+  [[ "$2" == *recordVideo* ]] || return 1
+  python3 - "$1" <<'PYTHON'
+import os
+import re
+import sys
+
+pid = int(sys.argv[1])
+if sys.platform == "darwin":
+    import ctypes
+    # Darwin sys/sysctl.h: CTL_KERN, KERN_PROCARGS2. argc, executable, padding, argv.
+    query = (ctypes.c_int * 3)(1, 49, pid)
+    data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+    size = ctypes.c_size_t(len(data))
+    if ctypes.CDLL(None).sysctl(query, 3, data, ctypes.byref(size), None, 0):
+        sys.exit(1)
+    raw = data[:size.value]
+    argc = int.from_bytes(raw[:4], sys.byteorder)
+    program, _, payload = raw[4:].partition(b"\0")
+    args = payload.lstrip(b"\0").split(b"\0", argc)[:argc]
+    # Padding can hide an empty argv[0]. Never promote a different program in argv[1].
+    if not args or os.path.basename(program) != os.path.basename(args[0]):
+        sys.exit(1)
+else:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as source:
+            args = source.read().split(b"\0")
+    except OSError:
+        sys.exit(1)
+
+if args and re.fullmatch(rb"[Pp]ython[0-9.]*|bash|sh", os.path.basename(args[0])):
+    args.pop(0)
+if args and os.path.basename(args[0]) == b"xcrun":
+    args.pop(0)
+    if len(args) >= 2 and args[0] in (b"--sdk", b"-sdk") and args[1] and not args[1].startswith(b"-"):
+        del args[:2]
+sys.exit(not (len(args) >= 4 and os.path.basename(args[0]) == b"simctl"
+              and args[1] == b"io" and args[2] and args[3] == b"recordVideo"))
+PYTHON
+}
+
+# Give all writers the same grace period. A stopped family may still be saving its video.
+finish_recorders() {
+  local tenths=0
+  signal_processes INT "$(awk '!seen[$1]++' <<<"$1")"
+  while any_left "$1" && [ "$tenths" -lt 100 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+}
+
+group_still_owned() {
+  local group="$1" expected="$2" leader
+  [[ "$group" =~ ^[1-9][0-9]*$ ]] && [ "$group" -gt 1 ] || return 1
+  leader="$(process_started "$group")"
+  if [ -n "$leader" ]; then
+    [ "$leader" = "$expected" ] || return 1
+  else
+    process_gone "$group" || return 1
+  fi
+}
+
+group_members() {
+  LC_ALL=C ps -axo pid=,pgid=,lstart= |
+    awk -v group="$1" '$2 == group {
+      pid=$1
+      sub(/[[:space:]]+$/, "")
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+/, "")
+      print pid "\t" $0
+    }'
+}
+
+# The caller owns a dedicated harness group. Its launcher can exit during video finalization.
+terminate_harness_group() {
+  local group="$1" expected="$2" members pid born command_line writers="" others=""
+  members="$(group_members "$group")" && group_still_owned "$group" "$expected" || return 1
+  while IFS=$'\t' read -r pid born; do
+    [ -n "$pid" ] || continue
+    command_line="$(ps -ww -p "$pid" -o command= 2>/dev/null)"
+    if is_recorder "$pid" "$command_line"; then
+      writers+="$pid"$'\t'"$born"$'\n'
+    else
+      others+="$pid"$'\t'"$born"$'\n'
+    fi
+  done <<<"$members"
+  if [ -n "$writers" ]; then
+    finish_recorders "$writers"
+    if any_left "$writers"; then
+      signal_processes TERM "$others"
+      echo "Harness $group still saving video. Retry after recording finishes." >&2
+      return 1
+    fi
+  fi
+  kill -0 -- "-$group" 2>/dev/null || return 0
+  group_still_owned "$group" "$expected" || return 1
+  kill -TERM -- "-$group" 2>/dev/null
 }
 
 # The record of the hold <lock>, as one line of JSON, or nothing when it has none that reads.
@@ -4761,9 +4910,9 @@ hold_ran_out() {
   [ -n "$recorded" ] && [ "$started" != "$recorded" ]
 }
 
-# Stop only the recorded group while the hold still excludes a new owner. An
+# Only the original gate’s renewal worker may end a group. Waiters only check for exit. An
 # unreadable live leader keeps the slot; a reused PID belongs to another group.
-stop_held_group() {
+held_group_finished() {
   local record="$1" group leader expected
   [ -f "$record" ] || return 0
   group="$(jq -r '.group // "" | tostring' "$record")" || return 1
@@ -4777,19 +4926,19 @@ stop_held_group() {
   else
     process_gone "$group" || return 1
   fi
-  kill -TERM -- "-$group" 2>/dev/null || return 1
-  stopped="its tests, process group $group"
+  [ "${2:-}" = owner ] && hold_is_mine "${record%/*}" &&
+    jq -e --arg root "$PWD" '.kind == "run" and .root == $root' "${record%/*}/holder" >/dev/null &&
+    terminate_harness_group "$group" "$expected"
 }
 
 # Takes over the hold <lock> of <platform> that ran out, or that a check of this copy held
-# (<why>: is this copy's own): moves it aside, so that one taker alone does it, and stops
-# the process group it recorded — unless another process has the group's number now — then
-# says so on stderr. One taker at a time, while it makes the folder <lock>.taking, and only
+# (<why>: is this copy's own). A waiter leaves an active group to its original owner.
+# One taker at a time, while it makes the folder <lock>.taking, and only
 # while the hold is still the one <holder> read; a <lock>.taking over a minute old is of a
 # taker that was killed, and is removed. 1, it did not take the hold over.
 hold_take_over() {
   local platform="$1" lock="$2" holder="$3" why="${4:-ran out}" aside="$2.taken.$$"
-  local stopped="" whose record=""
+  local whose record=""
   # A waiting taker may reach an expired agent before its watchdog wakes.
   if [ "$why" = "ran out" ] && [ -n "$holder" ] &&
      jq -e '(.kind=="agent" or .inherited) and (.root | type=="string")' <<<"$holder" >/dev/null; then
@@ -4822,7 +4971,7 @@ hold_take_over() {
   fi
   if [ "$(hold_holder "$lock")" != "$holder" ] ||
      { [ -z "$holder" ] && ! hold_ran_out "$lock" ""; } ||
-     { [ -n "$holder" ] && ! stop_held_group "$lock/group"; } ||
+     { [ -n "$holder" ] && ! held_group_finished "$lock/group"; } ||
      ! mv "$lock" "$aside" 2>/dev/null
   then
     [ -z "$pending" ] || rm -f "$pending"
@@ -4832,7 +4981,7 @@ hold_take_over() {
   rmdir "$lock.taking"
   if [ -n "$holder" ]; then
     whose="the hold of $(printf '%s' "$holder" | jq -r '"\(.who // "?") of \(.root // "?")"')"
-    echo "── $platform: $whose $why — taking over${stopped:+; stopped what it left running: $stopped}" >&2
+    echo "── $platform: $whose $why — taking over" >&2
   else
     echo "── $platform: the hold at $lock names no holder and is over a minute old — taking over" >&2
   fi
@@ -4863,6 +5012,11 @@ ios_ticket() {
     mv "$tmp" "$1" && { HOLD_PROCESS_START="$started"; return 0; }
   rm -f "$tmp" 2>/dev/null
   return 1
+}
+
+# Only a failed attempt to use the shared directory can call for a configuration change.
+hold_directory_unavailable() {
+  [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ] || [ ! -x "$HOLD_PLACE" ]
 }
 
 # hold_take <platform> <who> <kind> <lease> <wait> <ticket>: holds the platform for <lease> seconds,
@@ -4982,8 +5136,13 @@ hold_take() {
       if hold_ran_out "$lock" "$holder"; then
         hold_take_over "$platform" "$lock" "$holder" && continue
         holder="$(hold_holder "$lock")"
+        held_by="$(hold_named "$holder")"
+        if ! held_group_finished "$lock/group"; then
+          held_by+=" (expired with a pending group; finish the run in its original checkout)"
+        fi
+      else
+        held_by="$(hold_named "$holder")"
       fi
-      held_by="$(hold_named "$holder")"
       if [ "$waited" -ge "$wait" ]; then
         HOLD_SAID="$platform: busy — held by $held_by; waited $waited s (E2E_WAIT)"
         return 75
@@ -5038,7 +5197,7 @@ hold_extend() {
   rmdir "$1.taking"
   return "$result"
 }
-# hold_group <platform> <pgid>: the process group of the harness, which a taker stops.
+# hold_group <platform> <pgid>: the process group of the harness, stopped by its own checkout.
 hold_group() {
   local lock="$HOLD_PLACE/$1.lock"
   hold_is_mine "$lock" || return 1

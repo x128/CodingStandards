@@ -414,6 +414,8 @@ RUN_TICKET=""
 HELD=""
 RENEWER=""
 HARNESS_PID=""
+HARNESS_STARTED=""
+CLEANUP_PENDING=false
 
 IOS_RUN=""
 IOS_UDID=""
@@ -450,23 +452,41 @@ os.lseek(9, secrets.randbits(61) + 1, os.SEEK_SET)' || return 1
 # only while the gate lives: a gate that is killed stops renewing, and the platform is free
 # again once the lease has run out.
 renew_hold() {
-  local ticks=0
+  local ticks=0 current
   while sleep 1; do
-    kill -0 "$$" 2>/dev/null || exit 0
+    if ! kill -0 "$$" 2>/dev/null; then
+      process_gone "$$" && held_group_finished "$HOLD_PLACE/$1.lock/group" owner
+      exit
+    fi
     ticks=$((ticks + 1))
     [ "$ticks" -ge "$HOLD_RENEW" ] || continue
     ticks=0
-    hold_renew "$1" "$HOLD_LEASE" || exit 0
+    if ! hold_renew "$1" "$HOLD_LEASE"; then
+      # Death between the liveness check and renewal, including PID reuse.
+      if process_gone "$$" || { current="$(process_started "$$")" &&
+           [ -n "$current" ] && [ "$current" != "$HOLD_PROCESS_START" ]; }; then
+        held_group_finished "$HOLD_PLACE/$1.lock/group" owner
+        exit
+      fi
+      hold_is_mine "$HOLD_PLACE/$1.lock" || exit 0
+    fi
   done
 }
 release_platform() {
   local result
+  if [ "$CLEANUP_PENDING" = true ]; then
+    # Leave the group record and the inherited iOS lock with the remaining workers.
+    [ -z "$RENEWER" ] || kill "$RENEWER" 2>/dev/null
+    RENEWER=""
+    return 1
+  fi
   if [ -n "$IOS_RUN" ] && [ -n "$HARNESS_PID" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
     # The descendants still hold the marker. Only the watcher may retire
     # the reservation once the last inherited descriptor closes.
     exec 9>&-
     IOS_RUN="" IOS_UDID=""
     echo "ios: waiting for harness cleanup" >&2
+    return 1
   fi
   if [ -n "$IOS_RUN" ]; then
     REVIEW_RUN_LEASE="${IOS_RUN##*/}" python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" release
@@ -485,7 +505,8 @@ release_platform() {
 # leaves a targeted device with the watcher while the harness exits.
 stop_gate() {
   trap '' TERM INT
-  [ -z "$HARNESS_PID" ] || kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+  [ -z "$HARNESS_PID" ] || terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED" ||
+    CLEANUP_PENDING=true
 
   release_platform
   exit "$1"
@@ -495,13 +516,14 @@ trap 'stop_gate 130' INT
 trap 'CODE=$?; release_platform; say_next_step "$CODE"' EXIT
 
 # One call of the harness, in a process group of its own, so that a stop of the gate, the
-# taker of a hold that ran out and E2E_TIMEOUT reach every process it started. Sets
+# original renewal worker and E2E_TIMEOUT reach every process it started. Sets
 # exit_code; a harness that E2E_TIMEOUT stopped leaves the file <platform>.timed-out. The
 # harness starts only once its group is recorded with the hold, and never once the gate is
-# gone: a gate killed at any moment leaves no harness, or one whose group the taker stops.
-# 1, the group could not be recorded, and no harness ran.
+# gone: a gate killed at any moment leaves no harness, or one whose group its renewal worker stops.
+# 1, no group recorded and no harness ran. 75, group cleanup is pending.
 call_harness() {
-  local platform="$1" directory="$2" watcher="" go="$RUN_DIR/e2e/$platform.go"
+  local platform="$1" directory="$2" watcher="" timer_code=0
+  local go="$RUN_DIR/e2e/$platform.go"
   rm -f "$RUN_DIR/e2e/$platform.timed-out" "$go"
   set -m
   (
@@ -522,11 +544,17 @@ call_harness() {
   ) </dev/null >"$RUN_DIR/e2e/$platform.log" 2>&1 &
   HARNESS_PID=$!
   set +m
-  if [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; then
+  HARNESS_STARTED="$(process_started "$HARNESS_PID")"
+  if [ -z "$HARNESS_STARTED" ] || { [ -n "$HELD" ] && ! hold_group "$HELD" "$HARNESS_PID"; }; then
     kill -TERM -- "-$HARNESS_PID" 2>/dev/null
     wait "$HARNESS_PID" 2>/dev/null
     HARNESS_PID=""
-    exit_code=1
+    if [ -z "$HARNESS_STARTED" ]; then
+      absent="$platform: cannot verify the harness process start time with ps"
+    else
+      absent="$platform: cannot record the harness group under the current hold"
+    fi
+    exit_code=75
     return 1
   fi
   : >"$go"
@@ -538,20 +566,27 @@ call_harness() {
         elapsed=$((elapsed + 1))
         kill -0 "$HARNESS_PID" 2>/dev/null || exit 0
       done
+      # stop.sh owns the recorder's grace period during a deliberate stop.
+      stop_requested "${E2E_RUN_OWNER:-}" && exit 0
       : >"$RUN_DIR/e2e/$platform.timed-out"
-      kill -TERM -- "-$HARNESS_PID" 2>/dev/null
+      terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED"
     ) </dev/null >/dev/null 2>&1 &
     watcher=$!
   fi
   wait "$HARNESS_PID" 2>/dev/null
   exit_code=$?
   rm -f "$go"
-  [ -z "$watcher" ] || { kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null; }
-  if [ -n "${IOS_RUN:-}" ] && kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
-    release_platform
-    HARNESS_PID=""
-    exit_code=75
-    return 1
+  if [ -n "$watcher" ]; then
+    # The recorder may release the harness while the timer still has workers to stop.
+    [ -f "$RUN_DIR/e2e/$platform.timed-out" ] || kill "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null || timer_code=$?
+  fi
+  if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
+    # A slow writer has already received INT. Never interrupt its final write again.
+    [ "$timer_code" = 0 ] || return 75
+  elif kill -0 -- "-$HARNESS_PID" 2>/dev/null; then
+    # The launcher's exit does not prove that the private group is empty.
+    terminate_harness_group "$HARNESS_PID" "$HARNESS_STARTED" || return 75
   fi
   HARNESS_PID=""
   return 0
@@ -719,7 +754,7 @@ RESULTS="{}"
 ENVIRONMENT="{}"
 BUSY="[]"
 UNMADE="[]"
-TIMED_OUT="{}"
+INTERRUPTED="{}"
 WAITED=0
 add_platform() { jq -c --arg platform "$platform" '. + [$platform]' <<<"$1"; }
 if [ ! -x "$HARNESS" ]; then
@@ -730,7 +765,9 @@ else
     rm -rf "$directory" && mkdir -p "$directory" || exit 1
     rm -f "$RUN_DIR/e2e/$platform.log"
     absent=""
-    if [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
+    if [ "$CLEANUP_PENDING" = true ]; then
+      absent="$platform: skipped while $pending"
+    elif [ "$E2E_LOCK" = platform ] && [ "$platform" = ios ] &&
        ios_targeted "$CONF"; then
       began=$SECONDS
       take_target "$(read_conf "$CONF" E2E_IOS_MODEL "")" "$(read_conf "$CONF" E2E_IOS_RUNTIME "")"
@@ -743,8 +780,9 @@ else
       fi
     elif [ "$E2E_LOCK" = platform ] && [ "$platform" != app ]; then
       RUN_TICKET="$HOLD_PLACE/$platform.run-waiting.$$"
-      if request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)" &&
-         ios_ticket "$RUN_TICKET" false "$request_id"; then
+      if ! request_id="$(python3 "$LIB_DIR/simulators.py" "$HOLD_PLACE" request-id)"; then
+        held=1 HOLD_WAITED=0 HOLD_SAID="$platform: cannot identify the requesting checkout"
+      elif ios_ticket "$RUN_TICKET" false "$request_id"; then
         hold_take "$platform" "$HOLDER" run "$HOLD_LEASE" "$E2E_WAIT" "$RUN_TICKET"
         held=$?
         rm -f "$RUN_TICKET"
@@ -752,7 +790,7 @@ else
         held=$? HOLD_WAITED=0
         if [ "$held" = 75 ]; then
           HOLD_SAID="$platform: $HOLD_SAID"
-        elif [ ! -d "$HOLD_PLACE" ] || [ ! -w "$HOLD_PLACE" ]; then
+        elif hold_directory_unavailable; then
           HOLD_SAID="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
         else
           HOLD_SAID="$platform: cannot register the test run"
@@ -765,7 +803,10 @@ else
             renew_hold "$platform" </dev/null >/dev/null 2>&1 &
             RENEWER=$! ;;
         75) absent="$HOLD_SAID"; BUSY="$(add_platform "$BUSY")" || exit 1 ;;
-        *)  absent="$HOLD_SAID"; UNMADE="$(add_platform "$UNMADE")" || exit 1 ;;
+        *)  absent="$HOLD_SAID"
+            if [ -n "$request_id" ] && hold_directory_unavailable; then
+              UNMADE="$(add_platform "$UNMADE")" || exit 1
+            fi ;;
       esac
     fi
     exit_code=75
@@ -774,22 +815,39 @@ else
         rm -rf "$directory" && mkdir -p "$directory" || exit 1
         echo "── e2e $platform" >&2
         call_harness "$platform" "$directory" || {
-          absent="$platform: the hold cannot be made at $HOLD_PLACE/$platform.lock"
-          UNMADE="$(add_platform "$UNMADE")" || exit 1
+          if [ "$?" = 75 ]; then
+            CLEANUP_PENDING=true
+            pending="group $HARNESS_PID cleanup pending"
+            echo "$platform: $pending. Retry after the workers finish." >&2
+            break
+          fi
+          [ -n "$absent" ] || absent="$platform: could not start the harness"
           break
         }
+        # A harness can return 75 while handling the timeout signal. Retrying
+        # would erase its reports and the deadline marker.
+        [ ! -f "$RUN_DIR/e2e/$platform.timed-out" ] || break
         [ "$exit_code" -eq 75 ] && [ "$try" = first ] || break
         echo "   .review/e2e.sh says the device or a tool was not there (exit 75): "\
 "$platform runs once more in $REPEAT_PAUSE s" >&2
         sleep "$REPEAT_PAUSE"
       done
-      release_platform || absent="ios: simulator release pending"
-      [ "$exit_code" -ne 75 ] || \
-        absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
+      reason=""
       if [ -f "$RUN_DIR/e2e/$platform.timed-out" ]; then
-        TIMED_OUT="$(jq -c --arg platform "$platform" --arg reason "$platform: .review/e2e.sh "\
-"did not end in $E2E_TIMEOUT s (E2E_TIMEOUT) and was stopped" '. + {($platform): $reason}' \
-          <<<"$TIMED_OUT")" || exit 1
+        reason="$platform: .review/e2e.sh did not end in $E2E_TIMEOUT s (E2E_TIMEOUT) and was stopped"
+      fi
+      # Preserve reports even if a recording is still being finalized. The EXIT trap
+      # retains the lease and no later platform may overwrite the pending group.
+      if [ "$CLEANUP_PENDING" = true ]; then
+        reason="${reason:-$platform: harness ended}, $pending"
+      else
+        release_platform || absent="${absent:+$absent. }ios: simulator release pending"
+        [ -n "$absent" ] || [ -n "$reason" ] || [ "$exit_code" -ne 75 ] || \
+          absent="$platform: .review/e2e.sh says the device or a tool was not there (exit 75), twice"
+      fi
+      if [ -n "$reason" ]; then
+        INTERRUPTED="$(jq -c --arg platform "$platform" --arg reason "$reason" \
+          '. + {($platform): $reason}' <<<"$INTERRUPTED")" || exit 1
       fi
     fi
     reports=()
@@ -863,7 +921,7 @@ jq -n --arg task "$TASK_ID" --arg fingerprint "$FINGERPRINT" --arg harness "$HAR
       --argjson results "$RESULTS" --argjson named "$NAMED" --argjson required "$REQUIRED" \
       --argjson marks "$MARKED" --argjson words "$CASE_DIGESTS" \
       --argjson preset "$PRESET_REASONS" --argjson unrun "$ENVIRONMENT" --argjson busy "$BUSY" \
-      --argjson unmade "$UNMADE" --argjson stopped "$TIMED_OUT" --arg tested "$TESTED" \
+      --argjson unmade "$UNMADE" --argjson stopped "$INTERRUPTED" --arg tested "$TESTED" \
       --argjson extent "$EXTENT" \
       --argjson chosen "$E2E_CHOSEN" --argjson waited "$WAITED" "$JQ_HIT"'
   def class: base | if test("\\.") then sub("\\.[^.]*$"; "") else null end;
