@@ -178,10 +178,7 @@ def slot_limit():
 
 
 def has_capacity(inventory, entries, slots, mine=None):
-    running = {key for key, (runtime, device) in inventory.items()
-               if runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
-               and device["state"] != "Shutdown"}
-    reserved = {key for key, entry in entries.items() if "owner" in entry}
+    running, reserved = occupancy(inventory, entries)
     return mine in running or len(running | (reserved - {mine})) < slots
 
 
@@ -347,7 +344,7 @@ def caller_alive(request, cutoff=0):
     return result.returncode == 0 and result.stdout.strip() == stamp
 
 
-def waiting(include_exclusive=False, owners=(), cutoff=0):
+def waiting(include_exclusive=False, owners=(), cutoff=0, uncertain=None):
     """Order live requests by arrival, ignoring cancelled or reused processes."""
     queue = []
     paths = list(home.glob("ios.waiting.*"))
@@ -370,7 +367,12 @@ def waiting(include_exclusive=False, owners=(), cutoff=0):
                 kind = ("targeted" if request.get("simulator") else
                         "run" if path.name.startswith("ios.run-waiting.") else "manual")
                 queue.append((path.stat().st_mtime_ns, pid, request["root"], kind))
-        except (OSError, KeyError, TypeError, ValueError):
+        except (sp.TimeoutExpired, OSError) as error:
+            if uncertain is not None:
+                uncertain.append(path.name)
+            elif isinstance(error, sp.TimeoutExpired):
+                raise
+        except (KeyError, TypeError, ValueError):
             continue
     return sorted(queue)
 
@@ -415,6 +417,128 @@ def admission_timeout(device, error):
     return 75
 
 
+def occupancy(raw, entries):
+    running = {k for k, (rt, d) in raw.items()
+               if rt.startswith("com.apple.CoreSimulator.SimRuntime.iOS-")
+               and d["state"] != "Shutdown"}
+    return running, {k for k, e in entries.items() if "owner" in e}
+
+
+def read_snapshot(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def reservations():
+    # Exclusive holders can be midway through writing their record.
+    try:
+        holder = read_snapshot(gate / "holder")
+        entries = read_snapshot(registry)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(holder, dict) or not isinstance(entries, dict):
+        return None
+    # A partial entry cannot establish availability. Keep the queue readable.
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            return None
+        fields = ("model", "runtime")
+        if "owner" in entry or "gate_token" in entry:
+            fields += ("owner", "gate_token")
+        if any(not isinstance(entry.get(k), str) or not entry[k] for k in fields):
+            return None
+        if "until" in entry:
+            if type(entry["until"]) not in (int, float):
+                return None
+            try:
+                datetime.fromtimestamp(entry["until"], timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                return None
+    current = None
+    if holder.get("kind") == "simulators":
+        current = holder.get("token")
+        if not isinstance(current, str) or not current:
+            return None
+    return {k: e for k, e in entries.items()
+            if "owner" not in e or (current and e.get("gate_token") == current)}
+
+
+def registry_generation():
+    try:
+        info = registry.stat()
+        return info.st_ino, info.st_mtime_ns
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+
+
+def status(cutoff):
+    # The registry is replaced atomically. Do not hold admission during discovery
+    # or queue a read behind a boot. Discard counts if reservations changed.
+    generation = registry_generation()
+    before = reservations()
+    try:
+        slots = int(os.environ.get("REVIEW_IOS_SLOTS", "2"))
+    except ValueError:
+        slots = 0
+    try:
+        # Reserve half the observation budget for identifying live waiters.
+        raw = inventory(all_devices=True, timeout=admission_limit(cutoff) / 2)
+        running, reserved = occupancy(raw, before or {})
+        known = slots > 0
+    except (AttributeError, ValueError, KeyError, TypeError, OSError, sp.SubprocessError):
+        known = False
+    uncertain = []
+    queue = waiting(include_exclusive=True, cutoff=cutoff, uncertain=uncertain)
+    if uncertain:
+        print(f"ios: queue positions unavailable; unverified requests: {len(uncertain)}")
+    snapshot = reservations()
+    stable = generation is not None and generation == registry_generation() and before == snapshot
+    entries = snapshot or {}
+    owners = {e["owner"] for e in entries.values() if "owner" in e}
+    slot = 0
+    for position, (since, pid, owner, kind) in enumerate(queue, 1):
+        label = f"waiting #{position} by arrival, not a grant"
+        if uncertain:
+            label = "waiting, position unknown"
+        elif not stable or snapshot is None:
+            label += "; slot order unknown"
+        elif kind == "targeted" and owner in owners:
+            label += "; path matches a reservation, checkout and run unverified"
+        else:
+            slot += 1
+            if kind == "targeted":
+                label += f"; new-slot position #{slot}"
+        elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
+        print(f"ios: {label} {owner} ({kind}, {elapsed}s, pid {pid})")
+    for key, e in entries.items():
+        until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
+        if until and e["until"] <= time.time():
+            until += " (deadline passed, still reserved pending cleanup)"
+        print(key, e["model"], e["runtime"], e.get("owner", "no targeted lease"),
+              until, e.get("error", ""))
+    if slots > 0 and (not known or not stable or snapshot is None):
+        print(f"ios: configured limit {slots}")
+    if snapshot is None or before is None:
+        print("ios: reservation data incomplete. Capacity unknown; continue independent work.")
+        return
+    if not stable:
+        print("ios: reservations changed. Capacity unknown; continue independent work.")
+        return
+    if not known:
+        print("ios: capacity unknown; check simctl and REVIEW_IOS_SLOTS. Continue independent work.")
+        return
+    used = len(running | reserved)
+    print(f"ios: {used} occupied, limit {slots}; {len(reserved)} reserved, "
+          f"{len(running - reserved)} running outside this queue’s reserved IDs")
+    print("ios: reservations do not prove control of a launch. Leave uncertain devices running.")
+    if used >= slots:
+        print("ios: no new slot. Leave other devices alone; continue independent work.")
+
+
 def step(action, args, cutoff=0, mutex=None, requester=None):
     global token
     run = (os.environ.get("REVIEW_RUN_LEASE") or None) if action in ("take", "release") else None
@@ -425,21 +549,6 @@ def step(action, args, cutoff=0, mutex=None, requester=None):
     if run and any(e.get("run") == run and e.get("descriptor") != descriptor_identity()
                    for e in entries.values()):
         return 143
-    if action == "status":
-        owners = {e["owner"] for e in entries.values() if "owner" in e}
-        position = 0
-        for since, pid, owner, kind in waiting(include_exclusive=True):
-            if kind == "targeted" and owner in owners:
-                label = "renewal outside queue"
-            else:
-                position += 1
-                label = f"waiting #{position}"
-            elapsed = max(0, (time.time_ns() - since) // 1_000_000_000)
-            print(f"ios: {label} {owner} ({kind}, {elapsed}s, pid {pid})")
-        for key, e in entries.items():
-            until = datetime.fromtimestamp(e["until"], timezone.utc).isoformat() if "until" in e else ""
-            print(key, e["model"], e["runtime"], e.get("owner", "idle"), until, e.get("error", ""))
-        return 0
     session = manual_session() if not run and action in ("take", "release") else None
     holder = gate / "holder"
     if gate.exists():
@@ -1360,7 +1469,7 @@ def manual(action, platform, filename, key, avd, locking, *args, caller=None):
         directory = taking.stat()
         try:
             if locking == "platform":
-                held = json.loads((home / (platform + ".lock/holder")).read_text())
+                held = read_snapshot(home / (platform + ".lock/holder"))
                 if (held.get("kind") != "agent" or held.get("checkout") != checkout_identity() or held.get("session") != manual_session()
                         or Path(held["root"]).resolve() != Path(root)
                         or held["until"] <= time.time()):
@@ -1693,9 +1802,13 @@ def main(action, *args):
     if action == "manual-owner":
         print(json.dumps(dict(checkout=checkout_identity(), session=manual_session())))
         return 0
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022:
+    if action != "status":
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if home.exists() and (home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o022):
         raise ValueError("device lock directory must be private")
+    if action == "status":
+        status(time.monotonic_ns() + 2_000_000_000)
+        return 0
     if action == "start-watcher":
         sp.Popen([sys.executable, __file__, str(home), "watch"], cwd=home, start_new_session=True,
                  close_fds=True, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -1721,10 +1834,10 @@ def main(action, *args):
             fds = (9,) if os.environ.get("REVIEW_RUN_LEASE") else ()
             worker = sp.Popen([sys.executable, __file__, str(home), "manual-boot", str(os.getpid()),
                                *args[1:]], start_new_session=True, pass_fds=fds, stdin=sp.DEVNULL)
-            status = worker.wait()
-            if not status:
+            exit_code = worker.wait()
+            if not exit_code:
                 print(f"── {args[1]}: {args[3]} is recorded as booted by this copy")
-            return status
+            return exit_code
         return manual(*args)
     if action == "manual-boot":
         return manual("boot", *args[1:], caller=int(args[0]))

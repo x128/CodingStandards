@@ -222,7 +222,8 @@ work under these standards.
 or `boot android <avd> <port>` on stopped devices. `booted` only verifies. Restart only this lease’s
 launch. Run `off ios <udid>` or `off android android <serial>` alone, then repeat take or boot.
 Leave refused devices alone. Under the exclusive iOS hold use `device.sh delete ios` only for
-stopped temporary simulators created by this session. Finish with `release <platform>`. Keep
+stopped temporary simulators created by this session. Finish with `release <platform>`. Do not
+reacquire the platform to switch off a device. Keep
 `update.sh` grants. Repair local loss in the active full-cycle checkout with
 `python3 CodingStandards/templates/review/lib/permissions.py --refresh`. Preserve staged edits and
 unrelated restrictions. Report pending repairs and continue other work.
