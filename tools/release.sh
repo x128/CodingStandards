@@ -11,6 +11,7 @@
 # The notes are for the one who updates a project: what is different for them, what to do.
 
 set -uo pipefail
+export GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0
 stop() { echo "NOT RELEASED — $1" >&2; exit 1; }
 
 [ -s "${1:-}" ] || stop "usage: tools/release.sh <notes.md> [--hotfix]"
@@ -25,33 +26,30 @@ git fetch -q --tags "$remote" || stop "$remote gives no answer"
   && [ "$(git rev-parse HEAD)" = "$(git rev-parse "$remote/$branch")" ] \
   || stop "this is not the clean, updated base branch of $remote"
 repository="$(git remote get-url "$remote" | sed -E 's|.*[:/]([^/]+/[^/]+)$|\1|; s|\.git$||')"
-publish() {
-  gh release create "$tag" -R "$repository" --verify-tag --title "$tag" --notes-file "$notes"
-}
-if [ -n "$(git tag --list "$tag")" ]; then
-  # A release whose tag alone was made is finished here.
-  [ "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)" ] \
-    && ! gh release view "$tag" -R "$repository" >/dev/null 2>&1 \
-    || stop "$tag is released; what came after it raises VERSION"
-  git push -q "$remote" "$tag" && publish
-  exit
+revision="$(git rev-parse HEAD)" || exit 1
+before="$(python3 tools/release-version.py "$repository" "$(cat VERSION)")" \
+  || stop "check the next version against the published release"
+last="$(gh release view "$before" --repo "$repository" --json publishedAt --jq .publishedAt)" \
+  || stop "the previous release is unavailable"
+[ "${2:-}" = --hotfix ] || python3 - "$last" <<'PYTHON' || stop "less than a day since the previous release"
+import datetime, sys, time
+sys.exit(time.time() - datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp() < 86400)
+PYTHON
+tools/promised.sh "$before" "$revision" "$(cat VERSION)" || stop "missing update check"
+python3 -B tools/regression.py verify "$revision" || stop "complete the pending regression"
+[ "$(git rev-parse HEAD)" = "$revision" ] && [ -z "$(git status --porcelain)" ] &&
+  [ "$(git ls-remote --exit-code "$remote" "refs/heads/$branch" | cut -f1)" = "$revision" ] \
+  || stop "the base moved during verification"
+shown=$(mktemp) || exit 1
+trap 'rm -f "$shown"' EXIT
+log="$(git rev-parse --git-common-dir)/regression/$revision/updates.log"
+[ -s "$log" ] && cat "$notes" >"$shown" && echo >>"$shown" && tail -n 1 "$log" >>"$shown" ||
+  stop "restore the verified project update summary"
+notes="$shown"
+if git show-ref --verify --quiet "refs/tags/$tag"; then
+  [ "$(git rev-parse "$tag^{commit}")" = "$revision" ] || stop "$tag points elsewhere"
+else
+  git tag -a "$tag" -m "$tag" "$revision" || exit 1
 fi
-last="$(git for-each-ref --sort=-creatordate --count=1 --format='%(creatordate:unix)' 'refs/tags/v*')"
-[ "${2:-}" = --hotfix ] || [ $(($(date +%s) - ${last:-0})) -ge 86400 ] \
-  || stop "the last release is less than a day old: what is merged goes out with the next one; "\
-"--hotfix only for what mends a defect the last one brought"
-before="$(git tag --sort=-v:refname --list 'v*' | head -n 1)"
-tools/promised.sh "$before" HEAD "$(cat VERSION)" 2>/dev/null \
-  || stop "the loop's scripts do something new since $before, and tools/acts.sh does not try it"
-private="$(git config --get standards.issues)" \
-  || stop "the private repository is not set: git config --global standards.issues <owner>/<name>"
-private="$(cd "$(git rev-parse --git-common-dir)/../../${private##*/}" 2>/dev/null && pwd)" \
-  || stop "no copy of the private repository stands beside this one"
-python3 tools/evals/evals.py "$private/evals" --recorded "$private/evals/results" \
-  || stop "run tools/evals/evals.py $private/evals --record $private/evals/results"
-acts="$(tools/acts.sh)" \
-  || { printf '%s\n' "$acts" >&2; stop "what it promises does not act in the projects"; }
-printf '%s\n' "$acts"
-shown="$(mktemp)" && { cat "$notes"; printf '\n%s\n' "$(tail -n 1 <<<"$acts")"; } >"$shown" \
-  && notes="$shown" || exit 1
-git tag -a "$tag" -m "$tag" && git push -q "$remote" "$tag" && publish
+git push -q "$remote" "refs/tags/$tag" &&
+  gh release create "$tag" --repo "$repository" --verify-tag --title "$tag" --notes-file "$notes"
